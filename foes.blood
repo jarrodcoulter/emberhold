@@ -1,0 +1,390 @@
+/// Enemies: who they are, how they think, and the shells everyone throws.
+namespace emberhold;
+
+priv fn foe_hp(kind: u32) -> f32 { match kind { 1 => 95.0, 2 => 48.0, 3 => 150.0, 4 => 420.0, _ => 2600.0 } }
+
+/// Put an enemy in a burrow away from the player.
+pub fn spawn_foe(mut g: Game, kind: u32) -> bool {
+    let slot: u64 = FOES
+    for i in 0..FOES { if g.foes[i].kind == 0 { slot = i } }
+    if slot == FOES { return false }
+    let bx: f32 = 0.0
+    let bz: f32 = 0.0
+    let best: f32 = -1.0
+    for hole in 0..6u64 {
+        let (hx, hz) = burrow(hole)
+        let d: f32 = minf(len2(hx - g.x, hz - g.z), 26.0) + rnd(mut g) * 14.0
+        if d > best { best = d; bx = hx; bz = hz }
+    }
+    let jx: f32 = bx + (rnd(mut g) - 0.5) * 1.6
+    let jz: f32 = bz + (rnd(mut g) - 0.5) * 1.6
+    g.foes[slot] = Foe {
+        kind, state: F_RISE, hp: foe_hp(kind) * (1.0 + 0.07 * (g.wave.to_f32() - 1.0)),
+        x: jx, z: jz, yaw: std.f32.atan2(jx - g.x, jz - g.z), t: 1.1, fire_t: 1.0 + rnd(mut g), crouch: 0.0,
+        spot: NOWHERE, burst: 0, cycles: 0, stuck: 0.0, flash: 0.0, speed: 0.0, windup: 0.0,
+    }
+    emit(mut g, E_RISE, jx, 0.0, jz, kind.to_f32(), 0.0, 0.0)
+    true
+}
+
+/// The six holes enemies climb out of.
+pub fn burrow(i: u64) -> (f32, f32) {
+    match i {
+        0 => (-22.5, -16.5), 1 => (22.5, -16.5), 2 => (-22.5, 16.5), 3 => (22.5, 16.5), 4 => (0.0, -17.8), _ => (0.0, 17.8)
+    }
+}
+
+priv fn go(mut g: Game, i: u64, dx: f32, dz: f32, speed: f32, dt: f32) {
+    let f = g.foes[i]
+    let vx: f32 = dx * speed
+    let vz: f32 = dz * speed
+    for j in 0..FOES {
+        let o = g.foes[j]
+        if j != i && o.kind != 0 && o.state != F_DEAD {
+            let ax: f32 = f.x - o.x
+            let az: f32 = f.z - o.z
+            let d: f32 = len2(ax, az)
+            let room: f32 = foe_radius(f.kind) + foe_radius(o.kind) + 0.15
+            if d < room && d > 0.001 { vx += ax / d * 2.2; vz += az / d * 2.2 }
+        }
+    }
+    let (nx, nz) = push_out(g, f.x + vx * dt, f.z + vz * dt, foe_radius(f.kind))
+    let moved: f32 = len2(nx - f.x, nz - f.z) / maxf(dt, 0.0001)
+    g.foes[i].speed = moved
+    g.foes[i].stuck = if moved < speed * 0.25 { f.stuck + dt } else { 0.0 }
+    g.foes[i].x = nx
+    g.foes[i].z = nz
+}
+
+priv fn face(mut g: Game, i: u64, tx: f32, tz: f32, dt: f32) {
+    let f = g.foes[i]
+    let want: f32 = std.f32.atan2(f.x - tx, f.z - tz)
+    let turn: f32 = want - f.yaw
+    while turn > 3.14159 { turn -= 6.28318 }
+    while turn < -3.14159 { turn += 6.28318 }
+    g.foes[i].yaw = f.yaw + clampf(turn, -9.0 * dt, 9.0 * dt)
+}
+
+priv fn sees(g: Game, i: u64) -> bool {
+    let f = g.foes[i]
+    let (bx, bz) = body_at(g)
+    clear(g, f.x, foe_height(f) - 0.3, f.z, bx, g.height - 0.15, bz)
+}
+
+/// One enemy bullet with aim error that grows with distance.
+priv fn shoot(mut g: Game, i: u64, spread: f32, damage: f32) {
+    let f = g.foes[i]
+    let (bx, bz) = body_at(g)
+    let oy: f32 = foe_height(f) - 0.45
+    let dodge: f32 = if g.mode == RUN || g.mode == ROLL { 2.4 } else { 1.0 }
+    let far: f32 = len2(bx - f.x, bz - f.z)
+    let e: f32 = spread * dodge * far
+    let dx: f32 = bx - f.x + (rnd(mut g) + rnd(mut g) - 1.0) * e
+    let dy: f32 = g.height * 0.72 - oy + (rnd(mut g) + rnd(mut g) - 1.0) * e * 0.6
+    let dz: f32 = bz - f.z + (rnd(mut g) + rnd(mut g) - 1.0) * e
+    let d: f32 = maxf(0.1, std.f32.sqrt(dx * dx + dy * dy + dz * dz))
+    let ux: f32 = dx / d
+    let uy: f32 = dy / d
+    let uz: f32 = dz / d
+    let ox: f32 = f.x + ux * 0.6
+    let oz: f32 = f.z + uz * 0.6
+    let wall: f32 = ray_world(g, ox, oy, oz, ux, uy, uz, 50.0)
+    let t: f32 = (bx - ox) * ux + (bz - oz) * uz
+    let miss: f32 = len2(ox + ux * t - bx, oz + uz * t - bz)
+    let y: f32 = oy + uy * t
+    let struck = t > 0.0 && t < wall && miss < 0.42 && y > g.y && y < g.y + g.height
+    let end: f32 = if struck { t } else { wall }
+    emit(mut g, E_FOE_SHOT, ox, oy, oz, ox + ux * end, oy + uy * end, oz + uz * end)
+    if struck { hurt_player(mut g, damage, f.x, f.z) } else if wall < 49.0 { emit(mut g, E_CHIP, ox + ux * end, oy + uy * end, oz + uz * end, 0.0, 0.0, 0.0) }
+}
+
+/// Where cover spot `spot` (wall * 4 + side) puts an enemy.
+priv fn spot_at(g: Game, spot: u32) -> (f32, f32, f32, f32) {
+    let k = g.blocks[(spot / 4).to_u64() % COVERS]
+    let side = spot % 4
+    let nx: f32 = if side == 0 { 1.0 } else if side == 1 { -1.0 } else { 0.0 }
+    let nz: f32 = if side == 2 { 1.0 } else if side == 3 { -1.0 } else { 0.0 }
+    (k.x + nx * (k.hx + 0.6), k.z + nz * (k.hz + 0.6), nx, nz)
+}
+
+/// Pick a low wall that hides enemy `i` from the player.
+priv fn pick_spot(mut g: Game, i: u64) {
+    let f = g.foes[i]
+    let best: f32 = 60.0
+    let out: u32 = NOWHERE
+    for s in 0..(COVERS * 4) {
+        let spot = s.to_u32()
+        if g.blocks[s / 4].h < 2.0 {
+            let (sx, sz, nx, nz) = spot_at(g, spot)
+            let away: f32 = len2(sx - g.x, sz - g.z)
+            let behind: f32 = ((g.x - sx) * nx + (g.z - sz) * nz) / maxf(away, 0.1)
+            let taken = false
+            for j in 0..FOES { if j != i && g.foes[j].kind != 0 && g.foes[j].spot == spot { taken = true } }
+            let cost: f32 = len2(sx - f.x, sz - f.z) + absf(away - 11.0) * 0.8 + rnd(mut g) * 6.0
+            if behind < -0.5 && away > 6.0 && away < 19.0 && !taken && cost < best { best = cost; out = spot }
+        }
+    }
+    g.foes[i].spot = out
+    g.foes[i].cycles = 0
+    g.foes[i].stuck = 0.0
+}
+
+priv fn rifler(mut g: Game, i: u64, dt: f32) {
+    let f = g.foes[i]
+    let far: f32 = len2(g.x - f.x, g.z - f.z)
+    if f.spot == NOWHERE && f.windup == 0.0 { pick_spot(mut g, i); g.foes[i].windup = 3.0 }
+    let spot = g.foes[i].spot
+    if spot != NOWHERE {
+        let (sx, sz, nx, nz) = spot_at(g, spot)
+        let gap: f32 = len2(sx - f.x, sz - f.z)
+        let exposed = (g.x - sx) * nx + (g.z - sz) * nz > 0.0
+        if exposed || far < 4.0 || f.stuck > 1.2 || f.cycles > 4 {
+            g.foes[i].spot = NOWHERE
+            g.foes[i].crouch = 0.0
+            g.foes[i].windup = 0.6
+            return
+        }
+        if gap > 0.35 {
+            g.foes[i].crouch = 0.0
+            let direct = clear(g, f.x, 0.5, f.z, sx, 0.5, sz)
+            let (fx, fz) = if direct { ((sx - f.x) / gap, (sz - f.z) / gap) } else { flow(g, f.x, f.z) }
+            go(mut g, i, fx, fz, 3.7, dt)
+            face(mut g, i, f.x + fx, f.z + fz, dt)
+            return
+        }
+        g.foes[i].speed = 0.0
+        face(mut g, i, g.x, g.z, dt)
+        g.foes[i].fire_t = f.fire_t - dt
+        if f.burst == 0 {
+            g.foes[i].crouch = 1.0
+            if g.foes[i].fire_t <= 0.0 { g.foes[i].burst = 6; g.foes[i].fire_t = 0.45; g.foes[i].crouch = 0.0 }
+        } else {
+            g.foes[i].crouch = 0.0
+            if g.foes[i].fire_t <= 0.0 {
+                shoot(mut g, i, 0.055, 7.0)
+                g.foes[i].burst = f.burst - 1
+                g.foes[i].fire_t = 0.13
+                if f.burst == 1 { g.foes[i].fire_t = 1.3 + rnd(mut g) * 1.6; g.foes[i].cycles = f.cycles + 1 }
+            }
+        }
+        return
+    }
+    // No wall worth having: advance and shoot from the open.
+    g.foes[i].crouch = 0.0
+    g.foes[i].windup = cool(f.windup, dt)
+    let eye = sees(g, i)
+    if far > 12.0 || !eye {
+        let (fx, fz) = flow(g, f.x, f.z)
+        go(mut g, i, fx, fz, 3.1, dt)
+        face(mut g, i, f.x + fx, f.z + fz, dt)
+    } else {
+        let side: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        go(mut g, i, (g.z - f.z) / maxf(far, 0.1) * side, (f.x - g.x) / maxf(far, 0.1) * side, 1.3, dt)
+        face(mut g, i, g.x, g.z, dt)
+        g.foes[i].fire_t = f.fire_t - dt
+        if g.foes[i].fire_t <= 0.0 {
+            shoot(mut g, i, 0.07, 7.0)
+            g.foes[i].burst = (f.burst + 1) % 6
+            g.foes[i].fire_t = if g.foes[i].burst == 0 { 1.4 } else { 0.14 }
+        }
+    }
+}
+
+/// Run at the player around walls. Returns the distance left.
+priv fn chase(mut g: Game, i: u64, speed: f32, dt: f32) -> f32 {
+    let f = g.foes[i]
+    let far: f32 = len2(g.x - f.x, g.z - f.z)
+    let direct = far < 9.0 && clear(g, f.x, 0.5, f.z, g.x, 0.5, g.z)
+    let (fx, fz) = if direct { ((g.x - f.x) / maxf(far, 0.1), (g.z - f.z) / maxf(far, 0.1)) } else { flow(g, f.x, f.z) }
+    go(mut g, i, fx, fz, speed, dt)
+    face(mut g, i, f.x + fx, f.z + fz, dt)
+    far
+}
+
+priv fn skitter(mut g: Game, i: u64, dt: f32) {
+    let f = g.foes[i]
+    let far: f32 = len2(g.x - f.x, g.z - f.z)
+    g.foes[i].fire_t = cool(f.fire_t, dt)
+    if f.windup > 0.0 {
+        g.foes[i].windup = cool(f.windup, dt)
+        g.foes[i].speed = 0.0
+        face(mut g, i, g.x, g.z, dt)
+        if g.foes[i].windup == 0.0 {
+            g.foes[i].fire_t = 0.9
+            if far < 1.9 { hurt_player(mut g, 15.0, f.x, f.z) }
+        }
+    } else if far < 1.5 {
+        g.foes[i].speed = 0.0
+        if f.fire_t == 0.0 { g.foes[i].windup = 0.32 }
+    } else {
+        let _ = chase(mut g, i, 5.4, dt)
+    }
+}
+
+priv fn breaker(mut g: Game, i: u64, dt: f32) {
+    let f = g.foes[i]
+    let far: f32 = len2(g.x - f.x, g.z - f.z)
+    g.foes[i].fire_t = cool(f.fire_t, dt)
+    if f.windup > 0.0 {
+        g.foes[i].windup = cool(f.windup, dt)
+        g.foes[i].speed = 0.0
+        face(mut g, i, g.x, g.z, dt)
+        if g.foes[i].windup == 0.0 {
+            for _ in 0..6u64 { shoot(mut g, i, 0.11, 8.0) }
+            g.foes[i].fire_t = 1.5
+        }
+    } else if far < 6.0 && f.fire_t == 0.0 && sees(g, i) {
+        g.foes[i].windup = 0.42
+    } else if far > 2.2 {
+        let _ = chase(mut g, i, 3.5, dt)
+    } else {
+        g.foes[i].speed = 0.0
+        face(mut g, i, g.x, g.z, dt)
+    }
+}
+
+priv fn rocket(mut g: Game, i: u64, speed: f32) {
+    let f = g.foes[i]
+    for k in 0..SHELLS {
+        if g.shells[k].kind == 0 {
+            let (bx, bz) = body_at(g)
+            let y: f32 = foe_height(f) - 0.7
+            let dx: f32 = bx - f.x + (rnd(mut g) - 0.5) * 1.2
+            let dy: f32 = 0.9 - y
+            let dz: f32 = bz - f.z + (rnd(mut g) - 0.5) * 1.2
+            let d: f32 = maxf(0.1, std.f32.sqrt(dx * dx + dy * dy + dz * dz))
+            g.shells[k] = Shell { kind: 2, x: f.x + dx / d * 1.1, y, z: f.z + dz / d * 1.1, vx: dx / d * speed, vy: dy / d * speed, vz: dz / d * speed, fuse: 4.0 }
+            emit(mut g, E_ROCKET, f.x, y, f.z, 0.0, 0.0, 0.0)
+            return
+        }
+    }
+}
+
+priv fn bruiser(mut g: Game, i: u64, dt: f32) {
+    let f = g.foes[i]
+    let far: f32 = len2(g.x - f.x, g.z - f.z)
+    g.foes[i].fire_t = cool(f.fire_t, dt)
+    if f.windup > 0.0 {
+        g.foes[i].windup = cool(f.windup, dt)
+        g.foes[i].speed = 0.0
+        face(mut g, i, g.x, g.z, dt)
+        if g.foes[i].windup == 0.0 { rocket(mut g, i, 15.0); g.foes[i].fire_t = 3.2 }
+    } else if far > 4.0 && f.fire_t == 0.0 && (sees(g, i) || far < 16.0 && g.mode == COVER) {
+        g.foes[i].windup = 1.0
+    } else if far < 2.6 && f.fire_t < 1.8 {
+        g.foes[i].fire_t = 3.0
+        hurt_player(mut g, 38.0, f.x, f.z)
+    } else {
+        let _ = chase(mut g, i, 1.75, dt)
+    }
+}
+
+priv fn warlord(mut g: Game, i: u64, dt: f32) {
+    let f = g.foes[i]
+    let far: f32 = len2(g.x - f.x, g.z - f.z)
+    g.foes[i].fire_t = cool(f.fire_t, dt)
+    if f.windup > 0.0 {
+        g.foes[i].windup = cool(f.windup, dt)
+        g.foes[i].speed = 0.0
+        face(mut g, i, g.x, g.z, dt)
+        // Spin up for half a second, then hose the player down.
+        if f.windup < 2.2 && (f.windup * 11.0).to_u64() != (g.foes[i].windup * 11.0).to_u64() { shoot(mut g, i, 0.06, 6.0) }
+        if g.foes[i].windup == 0.0 { g.foes[i].fire_t = 1.6; g.foes[i].cycles = f.cycles + 1 }
+    } else if far < 3.4 && f.cycles % 3 == 0 && f.fire_t < 1.2 {
+        // Slam, gun, rocket: hugging the boss must not lock it into slams.
+        g.foes[i].fire_t = 2.4
+        g.foes[i].cycles = f.cycles + 1
+        blast(mut g, f.x, 0.4, f.z, 5.0, 60.0, false)
+    } else if f.fire_t == 0.0 && f.cycles % 3 == 2 {
+        rocket(mut g, i, 17.0)
+        g.foes[i].fire_t = 0.8
+        g.foes[i].cycles = f.cycles + 1
+    } else if f.fire_t == 0.0 && sees(g, i) {
+        g.foes[i].windup = 2.8
+    } else {
+        let _ = chase(mut g, i, 2.3, dt)
+    }
+}
+
+pub fn step_foes(mut g: Game, dt: f32) {
+    let alive: u32 = 0
+    for i in 0..FOES {
+        let f = g.foes[i]
+        if f.kind != 0 {
+            g.foes[i].flash = cool(f.flash, dt)
+            if f.state == F_DEAD {
+                g.foes[i].t = f.t + dt
+                g.foes[i].speed = 0.0
+                if f.t > 5.0 { g.foes[i].kind = 0; g.foes[i].spot = NOWHERE }
+            } else {
+                alive += 1
+                if f.state == F_RISE || f.state == F_STUN {
+                    g.foes[i].t = cool(f.t, dt)
+                    g.foes[i].speed = 0.0
+                    if g.foes[i].t == 0.0 { g.foes[i].state = F_LIVE }
+                } else if f.state == F_LIVE && g.mode != DEAD {
+                    match f.kind {
+                        1 => rifler(mut g, i, dt)
+                        2 => skitter(mut g, i, dt)
+                        3 => breaker(mut g, i, dt)
+                        4 => bruiser(mut g, i, dt)
+                        _ => warlord(mut g, i, dt)
+                    }
+                } else {
+                    g.foes[i].speed = 0.0
+                }
+            }
+        }
+    }
+    g.alive = alive
+}
+
+pub fn step_shells(mut g: Game, dt: f32) {
+    for i in 0..SHELLS {
+        let s = g.shells[i]
+        if s.kind != 0 {
+            let speed: f32 = maxf(0.001, std.f32.sqrt(s.vx * s.vx + s.vy * s.vy + s.vz * s.vz))
+            let travel: f32 = speed * dt
+            let room: f32 = ray_world(g, s.x, s.y, s.z, s.vx / speed, s.vy / speed, s.vz / speed, travel + 0.12)
+            let hit = room < travel + 0.1 || absf(s.x) > HALF_X || absf(s.z) > HALF_Z
+            g.shells[i].fuse = s.fuse - dt
+            if s.kind == 1 {
+                g.shells[i].vy = s.vy - 13.0 * dt
+                if hit {
+                    // Bounce off whichever surface it met.
+                    if s.y < 0.2 || s.vy < 0.0 && ray_world(g, s.x, s.y, s.z, 0.0, -1.0, 0.0, 0.4) < 0.3 {
+                        g.shells[i].vy = absf(s.vy) * 0.38
+                        g.shells[i].vx = s.vx * 0.55
+                        g.shells[i].vz = s.vz * 0.55
+                    } else if ray_world(g, s.x, s.y, s.z, if s.vx > 0.0 { 1.0 } else { -1.0 }, 0.0, 0.0, 0.6) < 0.5 || absf(s.x) > HALF_X {
+                        g.shells[i].vx = 0.0 - s.vx * 0.45
+                    } else {
+                        g.shells[i].vz = 0.0 - s.vz * 0.45
+                    }
+                    if absf(s.vy) > 1.5 { emit(mut g, E_BOUNCE, s.x, s.y, s.z, 0.0, 0.0, 0.0) }
+                    g.shells[i].x = clampf(s.x, 0.1 - HALF_X, HALF_X - 0.1)
+                    g.shells[i].z = clampf(s.z, 0.1 - HALF_Z, HALF_Z - 0.1)
+                    g.shells[i].y = maxf(s.y, 0.1)
+                } else {
+                    g.shells[i].x = s.x + s.vx * dt
+                    g.shells[i].y = maxf(0.08, s.y + s.vy * dt)
+                    g.shells[i].z = s.z + s.vz * dt
+                }
+                if g.shells[i].fuse <= 0.0 {
+                    g.shells[i].kind = 0
+                    blast(mut g, g.shells[i].x, g.shells[i].y, g.shells[i].z, 5.5, 260.0, true)
+                }
+            } else {
+                let (bx, bz) = body_at(g)
+                let close = len2(bx - s.x, bz - s.z) < 0.7 && s.y < g.height + 0.2
+                g.shells[i].x = s.x + s.vx * dt
+                g.shells[i].y = s.y + s.vy * dt
+                g.shells[i].z = s.z + s.vz * dt
+                if hit || close || g.shells[i].fuse <= 0.0 {
+                    g.shells[i].kind = 0
+                    blast(mut g, s.x, maxf(s.y, 0.2), s.z, 3.6, 62.0, false)
+                }
+            }
+        }
+    }
+}

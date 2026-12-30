@@ -1,0 +1,165 @@
+/// The courtyard: cover, rays, collisions and the path grid.
+namespace emberhold;
+
+priv fn put(mut g: Game, i: u64, x: f32, z: f32, hx: f32, hz: f32, h: f32) {
+    g.blocks[i] = Block { x, z, hx, hz, h }
+}
+
+/// Lay out the arena. Low walls (1.15) are vaultable cover; tall ones are lean-out cover.
+pub fn build_world(mut g: Game) {
+    put(mut g, 0, 0.0, 3.2, 2.2, 0.45, 1.15)
+    put(mut g, 1, 0.0, -3.2, 2.2, 0.45, 1.15)
+    put(mut g, 2, -5.5, 0.0, 0.45, 2.0, 1.15)
+    put(mut g, 3, 5.5, 0.0, 0.45, 2.0, 1.15)
+    put(mut g, 4, -9.0, 6.5, 0.8, 0.8, 5.0)
+    put(mut g, 5, 9.0, 6.5, 0.8, 0.8, 5.0)
+    put(mut g, 6, -9.0, -6.5, 0.8, 0.8, 5.0)
+    put(mut g, 7, 9.0, -6.5, 0.8, 0.8, 5.0)
+    put(mut g, 8, -13.5, 3.0, 1.8, 0.45, 1.15)
+    put(mut g, 9, 13.5, 3.0, 1.8, 0.45, 1.15)
+    put(mut g, 10, -13.5, -3.0, 1.8, 0.45, 1.15)
+    put(mut g, 11, 13.5, -3.0, 1.8, 0.45, 1.15)
+    put(mut g, 12, -4.5, 9.5, 2.0, 0.5, 1.15)
+    put(mut g, 13, 4.5, 9.5, 2.0, 0.5, 1.15)
+    put(mut g, 14, -4.5, -9.5, 2.0, 0.5, 1.15)
+    put(mut g, 15, 4.5, -9.5, 2.0, 0.5, 1.15)
+    put(mut g, 16, -18.5, 9.5, 0.5, 2.2, 1.15)
+    put(mut g, 17, 18.5, 9.5, 0.5, 2.2, 1.15)
+    put(mut g, 18, -18.5, -9.5, 0.5, 2.2, 1.15)
+    put(mut g, 19, 18.5, -9.5, 0.5, 2.2, 1.15)
+    put(mut g, 20, -20.0, 0.0, 1.0, 1.0, 5.0)
+    put(mut g, 21, 20.0, 0.0, 1.0, 1.0, 5.0)
+    put(mut g, 22, 0.0, 14.5, 3.2, 0.6, 3.4)
+    put(mut g, 23, 0.0, -14.5, 3.2, 0.6, 3.4)
+    put(mut g, 24, -11.5, 13.5, 1.9, 0.45, 1.15)
+    put(mut g, 25, 11.5, 13.5, 1.9, 0.45, 1.15)
+    put(mut g, 26, -11.5, -13.5, 1.9, 0.45, 1.15)
+    put(mut g, 27, 11.5, -13.5, 1.9, 0.45, 1.15)
+    put(mut g, 28, -23.0, 5.5, 1.3, 0.6, 3.4)
+    put(mut g, 29, 23.0, -5.5, 1.3, 0.6, 3.4)
+    for i in 0..CELLS {
+        let cx: f32 = (i % GRID_W).to_f32() + 0.5 - HALF_X
+        let cz: f32 = (i / GRID_W).to_f32() + 0.5 - HALF_Z
+        let hit: u32 = 0
+        for b in 0..COVERS {
+            let k = g.blocks[b]
+            if absf(cx - k.x) < k.hx + 0.45 && absf(cz - k.z) < k.hz + 0.45 { hit = 1 }
+        }
+        g.solid[i] = hit
+    }
+}
+
+/// Distance along a ray to the nearest wall or the ground, up to `far`. (dx, dy, dz) is unit length.
+pub fn ray_world(g: Game, ox: f32, oy: f32, oz: f32, dx: f32, dy: f32, dz: f32, far: f32) -> f32 {
+    let best: f32 = far
+    if dy < -0.0001 {
+        let t: f32 = (0.0 - oy) / dy
+        if t > 0.0 && t < best { best = t }
+    }
+    let ix: f32 = if absf(dx) < 0.00001 { 100000.0 } else { 1.0 / dx }
+    let iy: f32 = if absf(dy) < 0.00001 { 100000.0 } else { 1.0 / dy }
+    let iz: f32 = if absf(dz) < 0.00001 { 100000.0 } else { 1.0 / dz }
+    for i in 0..COVERS {
+        let k = g.blocks[i]
+        let x1: f32 = (k.x - k.hx - ox) * ix
+        let x2: f32 = (k.x + k.hx - ox) * ix
+        let z1: f32 = (k.z - k.hz - oz) * iz
+        let z2: f32 = (k.z + k.hz - oz) * iz
+        let y1: f32 = (0.0 - oy) * iy
+        let y2: f32 = (k.h - oy) * iy
+        let near: f32 = maxf(maxf(minf(x1, x2), minf(z1, z2)), minf(y1, y2))
+        let exit: f32 = minf(minf(maxf(x1, x2), maxf(z1, z2)), maxf(y1, y2))
+        if exit >= near && exit > 0.0 {
+            let t: f32 = maxf(near, 0.0)
+            if t < best { best = t }
+        }
+    }
+    best
+}
+
+/// Whether nothing solid sits between two points.
+pub fn clear(g: Game, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32) -> bool {
+    let dx: f32 = bx - ax
+    let dy: f32 = by - ay
+    let dz: f32 = bz - az
+    let d: f32 = std.f32.sqrt(dx * dx + dy * dy + dz * dz)
+    if d < 0.05 { return true }
+    ray_world(g, ax, ay, az, dx / d, dy / d, dz / d, d) >= d - 0.05
+}
+
+/// Push a circle out of walls and keep it inside the arena.
+pub fn push_out(g: Game, x: f32, z: f32, r: f32) -> (f32, f32) {
+    let px: f32 = clampf(x, r - HALF_X, HALF_X - r)
+    let pz: f32 = clampf(z, r - HALF_Z, HALF_Z - r)
+    for i in 0..COVERS {
+        let k = g.blocks[i]
+        let ex: f32 = k.hx + r - absf(px - k.x)
+        let ez: f32 = k.hz + r - absf(pz - k.z)
+        if ex > 0.0 && ez > 0.0 {
+            if ex < ez { px = if px > k.x { k.x + k.hx + r } else { k.x - k.hx - r } }
+            else { pz = if pz > k.z { k.z + k.hz + r } else { k.z - k.hz - r } }
+        }
+    }
+    (px, pz)
+}
+
+pub fn cell_of(x: f32, z: f32) -> u64 {
+    let cx: u64 = clampf(x + HALF_X, 0.0, 51.0).to_u64()
+    let cz: u64 = clampf(z + HALF_Z, 0.0, 39.0).to_u64()
+    cz * GRID_W + cx
+}
+
+/// Breadth-first distances from the player to every open cell.
+pub fn flood(mut g: Game) {
+    for i in 0..CELLS { g.dist[i] = NOWHERE }
+    let start = cell_of(g.x, g.z)
+    g.dist[start] = 0
+    g.queue[0] = start.to_u32()
+    let head: u64 = 0
+    let tail: u64 = 1
+    while head < tail {
+        let c: u64 = g.queue[head].to_u64()
+        head += 1
+        let next: u32 = g.dist[c] + 1
+        let cx = c % GRID_W
+        let cz = c / GRID_W
+        for side in 0..4u64 {
+            let ok = if side == 0 { cx > 0 } else if side == 1 { cx + 1 < GRID_W } else if side == 2 { cz > 0 } else { cz + 1 < GRID_H }
+            if ok {
+                let n: u64 = if side == 0 { c - 1 } else if side == 1 { c + 1 } else if side == 2 { c - GRID_W } else { c + GRID_W }
+                if g.dist[n] == NOWHERE && g.solid[n] == 0 {
+                    g.dist[n] = next
+                    g.queue[tail] = n.to_u32()
+                    tail += 1
+                }
+            }
+        }
+    }
+}
+
+/// Unit direction that leads from (x, z) toward the player around walls.
+pub fn flow(g: Game, x: f32, z: f32) -> (f32, f32) {
+    let c = cell_of(x, z)
+    let cx = c % GRID_W
+    let cz = c / GRID_W
+    let best: u32 = g.dist[c]
+    let tx: f32 = g.x
+    let tz: f32 = g.z
+    for oz in 0..3u64 {
+        for ox in 0..3u64 {
+            if cx + ox >= 1 && cz + oz >= 1 && cx + ox <= GRID_W && cz + oz <= GRID_H {
+                let nx = cx + ox - 1
+                let nz = cz + oz - 1
+                let n = nz * GRID_W + nx
+                let open = g.solid[cz * GRID_W + nx] == 0 && g.solid[nz * GRID_W + cx] == 0
+                if g.dist[n] < best && open {
+                    best = g.dist[n]
+                    tx = nx.to_f32() + 0.5 - HALF_X
+                    tz = nz.to_f32() + 0.5 - HALF_Z
+                }
+            }
+        }
+    }
+    let d: f32 = maxf(len2(tx - x, tz - z), 0.001)
+    ((tx - x) / d, (tz - z) / d)
+}

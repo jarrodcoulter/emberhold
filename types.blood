@@ -1,0 +1,161 @@
+/// Shared state. Every field before the grids is 4 bytes wide, so the page can read it by offset.
+namespace emberhold;
+
+pub const HALF_X: f32 = 26.0
+pub const HALF_Z: f32 = 20.0
+pub const COVERS: u64 = 30
+pub const FOES: u64 = 14
+pub const SHELLS: u64 = 12
+pub const EVENTS: u64 = 64
+pub const GRID_W: u64 = 52
+pub const GRID_H: u64 = 40
+pub const CELLS: u64 = 2080
+pub const NOWHERE: u32 = 9999
+
+/// Player modes.
+pub const STAND: u32 = 0
+pub const COVER: u32 = 1
+pub const RUN: u32 = 2
+pub const ROLL: u32 = 3
+pub const VAULT: u32 = 4
+pub const SAW: u32 = 5
+pub const DEAD: u32 = 6
+
+/// Buttons, as bits.
+pub const B_FIRE: u32 = 1
+pub const B_AIM: u32 = 2
+pub const B_ACTION: u32 = 4
+pub const B_RUN: u32 = 8
+pub const B_RELOAD: u32 = 16
+pub const B_SAW: u32 = 32
+pub const B_FRAG: u32 = 64
+pub const B_W0: u32 = 128
+pub const B_W1: u32 = 256
+pub const B_W2: u32 = 512
+pub const B_W3: u32 = 1024
+
+/// Enemy kinds.
+pub const RIFLER: u32 = 1
+pub const SKITTER: u32 = 2
+pub const BREAKER: u32 = 3
+pub const BRUISER: u32 = 4
+pub const WARLORD: u32 = 5
+
+/// Enemy states.
+pub const F_RISE: u32 = 1
+pub const F_LIVE: u32 = 2
+pub const F_STUN: u32 = 3
+pub const F_SAWN: u32 = 4
+pub const F_DEAD: u32 = 5
+
+/// Things that happened this tick, for sound and particles.
+pub const E_SHOT: u32 = 1
+pub const E_FOE_SHOT: u32 = 2
+pub const E_FLESH: u32 = 3
+pub const E_CHIP: u32 = 4
+pub const E_KILL: u32 = 5
+pub const E_BOOM: u32 = 6
+pub const E_RELOAD: u32 = 7
+pub const E_PERFECT: u32 = 8
+pub const E_GOOD: u32 = 9
+pub const E_JAM: u32 = 10
+pub const E_HURT: u32 = 11
+pub const E_SLAM: u32 = 12
+pub const E_ROLL: u32 = 13
+pub const E_WAVE: u32 = 14
+pub const E_CLEAR: u32 = 15
+pub const E_DEAD: u32 = 16
+pub const E_SAW: u32 = 17
+pub const E_SAWKILL: u32 = 18
+pub const E_MELEE: u32 = 19
+pub const E_EMPTY: u32 = 20
+pub const E_ROCKET: u32 = 21
+pub const E_THROW: u32 = 22
+pub const E_PICKUP: u32 = 23
+pub const E_HEADSHOT: u32 = 24
+pub const E_RISE: u32 = 25
+pub const E_LOADED: u32 = 26
+pub const E_BOUNCE: u32 = 27
+pub const E_VAULT: u32 = 28
+
+@repr(C)
+@derive(Copy)
+pub struct Block { pub x: f32, pub z: f32, pub hx: f32, pub hz: f32, pub h: f32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Foe {
+    pub kind: u32, pub state: u32, pub hp: f32, pub x: f32, pub z: f32, pub yaw: f32,
+    pub t: f32, pub fire_t: f32, pub crouch: f32, pub spot: u32, pub burst: u32, pub cycles: u32,
+    pub stuck: f32, pub flash: f32, pub speed: f32, pub windup: f32,
+}
+
+@repr(C)
+@derive(Copy)
+pub struct Shell { pub kind: u32, pub x: f32, pub y: f32, pub z: f32, pub vx: f32, pub vy: f32, pub vz: f32, pub fuse: f32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Fx { pub kind: u32, pub x: f32, pub y: f32, pub z: f32, pub a: f32, pub b: f32, pub c: f32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Gun { pub mag: u32, pub reserve: u32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Crate { pub live: u32, pub x: f32, pub z: f32 }
+
+@repr(C)
+@derive(Copy)
+pub struct Game {
+    pub rng: u32, pub time: f32, pub score: u32, pub wave: u32, pub phase: u32, pub phase_t: f32,
+    pub to_spawn: u32, pub alive: u32, pub spawn_t: f32, pub kills: u32, pub fx_count: u32, pub prev: u32,
+    pub x: f32, pub z: f32, pub y: f32, pub yaw: f32, pub pitch: f32, pub body: f32,
+    pub mode: u32, pub mode_t: f32, pub hp: f32, pub calm: f32, pub height: f32, pub aiming: u32,
+    pub cover: u32, pub nx: f32, pub nz: f32, pub lean: f32, pub leave_t: f32, pub dx: f32, pub dz: f32,
+    pub press_t: f32, pub speed: f32, pub saw_t: f32, pub saw_foe: u32, pub bloom: f32,
+    pub gun: u32, pub cool: f32, pub swap_t: f32, pub reload: f32, pub jammed: u32, pub boost: f32, pub frags: u32,
+    pub hurt_x: f32, pub hurt_z: f32, pub hurt_t: f32, pub melee_t: f32,
+    pub cam_x: f32, pub cam_y: f32, pub cam_z: f32, pub cam_up: f32, pub cam_side: f32, pub cam_back: f32,
+    pub flow_t: f32, pub near_cover: u32, pub near_foe: u32,
+    pub guns: [Gun; 4],
+    pub crates: [Crate; 2],
+    pub blocks: [Block; 30],
+    pub foes: [Foe; 14],
+    pub shells: [Shell; 12],
+    pub fx: [Fx; 64],
+    pub seal: u32,
+    pub solid: [u32; 2080],
+    pub dist: [u32; 2080],
+    pub queue: [u32; 2080],
+}
+
+pub fn absf(v: f32) -> f32 { if v < 0.0 { 0.0 - v } else { v } }
+pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn clampf(v: f32, lo: f32, hi: f32) -> f32 { if v > hi { hi } else if v > lo { v } else { lo } }
+pub fn cool(v: f32, dt: f32) -> f32 { if v > dt { v - dt } else { 0.0 } }
+pub fn len2(x: f32, z: f32) -> f32 { std.f32.sqrt(x * x + z * z) }
+/// Ease `v` toward `to` without overshoot.
+pub fn ease(v: f32, to: f32, rate: f32, dt: f32) -> f32 { v + (to - v) * minf(1.0, rate * dt) }
+
+/// Uniform in 0..1. One seed replays one game.
+pub fn rnd(mut g: Game) -> f32 {
+    let r: u32 = g.rng
+    r ^= r << 13
+    r ^= r >> 17
+    r ^= r << 5
+    g.rng = r
+    (r >> 8).to_f32() / 16777216.0
+}
+
+pub fn emit(mut g: Game, kind: u32, x: f32, y: f32, z: f32, a: f32, b: f32, c: f32) {
+    let n = g.fx_count.to_u64()
+    if n < EVENTS {
+        g.fx[n] = Fx { kind, x, y, z, a, b, c }
+        g.fx_count += 1
+    }
+}
+/// An event at the player.
+pub fn note(mut g: Game, kind: u32) { emit(mut g, kind, g.x, 1.0, g.z, 0.0, 0.0, 0.0) }

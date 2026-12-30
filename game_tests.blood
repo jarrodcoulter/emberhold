@@ -1,0 +1,263 @@
+namespace emberhold;
+
+priv fn blank() -> Game {
+    Game {
+        rng: 0,
+        time: 0.0,
+        score: 0,
+        wave: 0,
+        phase: 0,
+        phase_t: 0.0,
+        to_spawn: 0,
+        alive: 0,
+        spawn_t: 0.0,
+        kills: 0,
+        fx_count: 0,
+        prev: 0,
+        x: 0.0,
+        z: 0.0,
+        y: 0.0,
+        yaw: 0.0,
+        pitch: 0.0,
+        body: 0.0,
+        mode: 0,
+        mode_t: 0.0,
+        hp: 0.0,
+        calm: 0.0,
+        height: 0.0,
+        aiming: 0,
+        cover: 0,
+        nx: 0.0,
+        nz: 0.0,
+        lean: 0.0,
+        leave_t: 0.0,
+        dx: 0.0,
+        dz: 0.0,
+        press_t: 0.0,
+        speed: 0.0,
+        saw_t: 0.0,
+        saw_foe: 0,
+        bloom: 0.0,
+        gun: 0,
+        cool: 0.0,
+        swap_t: 0.0,
+        reload: 0.0,
+        jammed: 0,
+        boost: 0.0,
+        frags: 0,
+        hurt_x: 0.0,
+        hurt_z: 0.0,
+        hurt_t: 0.0,
+        melee_t: 0.0,
+        cam_x: 0.0,
+        cam_y: 0.0,
+        cam_z: 0.0,
+        cam_up: 0.0,
+        cam_side: 0.0,
+        cam_back: 0.0,
+        flow_t: 0.0,
+        near_cover: 0,
+        near_foe: 0,
+        guns: [Gun { mag: 0, reserve: 0 }; 4],
+        crates: [Crate { live: 0, x: 0.0, z: 0.0 }; 2],
+        blocks: [Block { x: 0.0, z: 0.0, hx: 0.0, hz: 0.0, h: 0.0 }; 30],
+        foes: [Foe { kind: 0, state: 0, hp: 0.0, x: 0.0, z: 0.0, yaw: 0.0, t: 0.0, fire_t: 0.0, crouch: 0.0, spot: 0, burst: 0, cycles: 0, stuck: 0.0, flash: 0.0, speed: 0.0, windup: 0.0 }; 14],
+        shells: [Shell { kind: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, fuse: 0.0 }; 12],
+        fx: [Fx { kind: 0, x: 0.0, y: 0.0, z: 0.0, a: 0.0, b: 0.0, c: 0.0 }; 64],
+        seal: 0,
+        solid: [0; 2080],
+        dist: [0; 2080],
+        queue: [0; 2080],
+    }
+}
+
+/// A running game with no enemies due and nobody shooting back.
+priv fn calm_game() -> Game {
+    let g = blank()
+    start(mut g, 7, 1, 0)
+    g.phase_t = 100000.0
+    g
+}
+priv fn hold(mut g: Game, steps: u64, mx: f32, mz: f32, held: u32) {
+    for _ in 0..steps { advance(mut g, 0.016, mx, mz, g.yaw, g.pitch, held) }
+}
+priv fn dummy(mut g: Game, kind: u32, x: f32, z: f32) {
+    let _ = spawn_foe(mut g, kind)
+    for i in 0..FOES { if g.foes[i].kind != 0 { g.foes[i].x = x; g.foes[i].z = z; g.foes[i].state = F_STUN; g.foes[i].t = 1000.0 } }
+}
+
+test "a perfect quick reload finishes early and boosts damage" {
+    let g = calm_game()
+    g.guns[0].mag = 5
+    hold(mut g, 1, 0.0, 0.0, B_RELOAD)
+    while g.reload < 0.52 { hold(mut g, 1, 0.0, 0.0, 0) }
+    hold(mut g, 1, 0.0, 0.0, B_RELOAD)
+    assert g.guns[0].mag == 60 && g.boost > 0.0 && g.guns[0].reserve == 365
+}
+
+test "a mistimed quick reload jams and takes longer" {
+    let g = calm_game()
+    g.guns[0].mag = 5
+    hold(mut g, 1, 0.0, 0.0, B_RELOAD)
+    hold(mut g, 30, 0.0, 0.0, 0)
+    hold(mut g, 1, 0.0, 0.0, B_RELOAD)
+    assert g.jammed == 1
+    hold(mut g, 125, 0.0, 0.0, 0)
+    assert g.reload > 0.0
+    hold(mut g, 120, 0.0, 0.0, 0)
+    assert g.reload == 0.0 && g.guns[0].mag == 60 && g.boost == 0.0
+}
+
+test "action near a wall slams into cover, then forward and action vaults it" {
+    let g = calm_game()
+    g.z = 5.0
+    hold(mut g, 1, 0.0, 1.0, B_ACTION)
+    assert g.mode == COVER && g.cover == 0
+    hold(mut g, 5, 0.0, 0.0, 0)
+    assert g.height < 1.15
+    hold(mut g, 1, 0.0, 1.0, B_ACTION)
+    assert g.mode == VAULT
+    hold(mut g, 60, 0.0, 0.0, 0)
+    assert g.mode == STAND && g.z < 2.8
+}
+
+test "tap rolls, hold sprints" {
+    let g = calm_game()
+    g.x = 0.0; g.z = 12.0; g.yaw = 1.57
+    hold(mut g, 5, 0.0, 1.0, B_ACTION)
+    hold(mut g, 1, 0.0, 1.0, 0)
+    assert g.mode == ROLL
+    hold(mut g, 60, 0.0, 0.0, 0)
+    hold(mut g, 25, 0.0, 1.0, B_ACTION)
+    assert g.mode == RUN && g.speed > 6.0
+}
+
+test "low cover stops bullets until you pop up" {
+    let g = calm_game()
+    g.z = 5.0
+    hold(mut g, 1, 0.0, 1.0, B_ACTION)
+    hold(mut g, 5, 0.0, 0.0, 0)
+    assert !clear(g, 0.0, 1.6, -8.0, g.x, g.height - 0.15, g.z)
+    hold(mut g, 5, 0.0, 0.0, B_AIM)
+    assert clear(g, 0.0, 1.6, -8.0, g.x, g.height - 0.15, g.z)
+}
+
+test "the rifle kills what the crosshair is on" {
+    let g = calm_game()
+    g.x = 9.0; g.z = 0.0
+    dummy(mut g, RIFLER, 9.0, -4.0)
+    hold(mut g, 40, 0.0, 0.0, B_AIM)
+    let (bx, bz) = body_at(g)
+    // Turn so the ray from the shoulder camera crosses the target's chest.
+    g.yaw = std.f32.atan2(g.cam_x - 9.0, g.cam_z + 4.0)
+    g.pitch = -0.12
+    hold(mut g, 90, 0.0, 0.0, B_AIM | B_FIRE)
+    assert g.kills == 1 && bx == g.x && bz == g.z
+}
+
+test "holding the saw next to an enemy kills it" {
+    let g = calm_game()
+    g.x = 9.0; g.z = 0.0
+    dummy(mut g, BREAKER, 9.0, -1.5)
+    hold(mut g, 120, 0.0, 0.0, B_SAW)
+    assert g.kills == 1 && g.score == 250
+}
+
+test "frags bounce, then clear a crowd" {
+    let g = calm_game()
+    g.x = 9.0; g.z = 2.0; g.yaw = 0.0
+    dummy(mut g, SKITTER, 9.0, -5.0)
+    hold(mut g, 1, 0.0, 0.0, B_FRAG)
+    g.shells[0].vz = -4.0
+    hold(mut g, 160, 0.0, 0.0, 0)
+    assert g.frags == 2 && g.kills == 1
+}
+
+test "every burrow has a path to the player" {
+    let g = calm_game()
+    for i in 0..6u64 {
+        let (x, z) = burrow(i)
+        assert g.dist[cell_of(x, z)] < 200
+    }
+}
+
+test "hostile input cannot break the state" (seed: u64, mut random: std.Tape) {
+    let g = blank()
+    start(mut g, random.pick(4_000_000_000).to_u32(), random.pick(12).to_u32(), 0)
+    g.phase_t = 0.0
+    let zero: f32 = g.y
+    let nan: f32 = zero / zero
+    for k in 0..700u64 {
+        let held: u32 = random.pick(2048).to_u32()
+        let mx: f32 = if k % 50 == 0 { nan } else { random.pick(3).to_f32() - 1.0 }
+        let yaw: f32 = if k % 60 == 0 { nan } else { random.pick(628).to_f32() / 100.0 }
+        advance(mut g, if k % 40 == 0 { nan } else { 0.03 }, mx, random.pick(3).to_f32() - 1.0, yaw, 0.0, held)
+        assert g.hp >= 0.0 && g.hp <= 100.0 && absf(g.x) < HALF_X && absf(g.z) < HALF_Z
+        for w in 0..4u64 { assert g.guns[w].mag <= mag_size(w.to_u32()) }
+        if g.mode == DEAD { break }
+    }
+}
+
+/// Run with a player who cannot die, and count what happened.
+priv fn siege(mut g: Game, steps: u64, held: u32, watch: u32) -> u32 {
+    let seen: u32 = 0
+    for _ in 0..steps {
+        g.hp = 100.0
+        advance(mut g, 0.016, 0.0, 0.0, g.yaw, g.pitch, held)
+        for i in 0..g.fx_count.to_u64() { if g.fx[i].kind == watch { seen += 1 } }
+    }
+    seen
+}
+
+test "wave five ends with a warlord who shoots, fires rockets and slams" {
+    let g = calm_game()
+    g.x = 9.0; g.z = 0.0
+    g.wave = 5
+    let _ = spawn_foe(mut g, WARLORD)
+    let who: u64 = 0
+    for i in 0..FOES { if g.foes[i].kind == WARLORD { who = i } }
+    g.foes[who].x = 9.0; g.foes[who].z = -5.0
+    let shots = siege(mut g, 900, 0, E_FOE_SHOT)
+    assert shots > 15
+    assert siege(mut g, 1200, 0, E_ROCKET) > 0
+    assert siege(mut g, 1200, 0, E_BOOM) > 0
+    assert g.foes[who].hp > 3000.0
+}
+
+test "a warlord can be sawed down but not executed" {
+    let g = calm_game()
+    g.x = 9.0; g.z = 0.0
+    dummy(mut g, WARLORD, 9.0, -2.0)
+    let before = g.kills
+    let _ = siege(mut g, 60, B_SAW, E_SAW)
+    assert g.mode != SAW && g.kills == before
+    let _ = siege(mut g, 1700, B_SAW, E_SAW)
+    assert g.kills == before + 1
+}
+
+test "bruiser rockets blow up near the player" {
+    let g = calm_game()
+    g.x = 9.0; g.z = 0.0
+    let _ = spawn_foe(mut g, BRUISER)
+    for i in 0..FOES { if g.foes[i].kind != 0 { g.foes[i].x = 9.0; g.foes[i].z = -11.0 } }
+    assert siege(mut g, 500, 0, E_BOOM) > 0
+}
+
+test "waves finish, pay out and lead to a bigger one" {
+    let g = calm_game()
+    g.wave = 5
+    g.phase_t = 0.0
+    let bosses: u32 = 0
+    for _ in 0..4000 {
+        g.hp = 100.0
+        advance(mut g, 0.016, 0.0, 0.0, 0.0, 0.0, 0)
+        for i in 0..FOES {
+            if g.foes[i].state == F_LIVE {
+                if g.foes[i].kind == WARLORD { bosses += 1 }
+                hurt_foe(mut g, i, 100000.0, 0)
+            }
+        }
+        if g.wave == 6 { break }
+    }
+    assert g.wave == 6 && g.phase == 0 && bosses == 1 && g.kills == 14
+}

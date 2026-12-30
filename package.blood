@@ -1,0 +1,7 @@
+/// Emberhold: a wave-survival cover shooter. All rules run in WebAssembly with no host imports.
+Package {
+    name: "emberhold"
+    version: "0.1.0"
+    caps: []
+    ffi: Ffi { symbols: ["em_*"] }
+}

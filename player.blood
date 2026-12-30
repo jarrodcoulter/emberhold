@@ -1,0 +1,538 @@
+/// The player: movement, cover, guns, saw, frags and camera.
+namespace emberhold;
+
+pub fn mag_size(gun: u32) -> u32 { match gun { 0 => 60, 1 => 8, 2 => 1, _ => 12 } }
+pub fn max_reserve(gun: u32) -> u32 { match gun { 0 => 420, 1 => 40, 2 => 24, _ => 144 } }
+pub fn reload_time(gun: u32) -> f32 { match gun { 0 => 2.4, 1 => 2.7, 2 => 2.2, _ => 1.7 } }
+priv fn shot_gap(gun: u32) -> f32 { match gun { 0 => 0.095, 1 => 0.85, 2 => 0.5, _ => 0.17 } }
+priv fn shot_damage(gun: u32) -> f32 { match gun { 0 => 14.0, 1 => 15.0, 2 => 170.0, _ => 24.0 } }
+priv fn shot_spread(gun: u32) -> f32 { match gun { 0 => 0.014, 1 => 0.062, 2 => 0.0, _ => 0.008 } }
+
+/// Quick reload: tap again inside the window. Perfect is the first sliver, good is the rest.
+pub const PERFECT_AT: f32 = 0.50
+pub const GOOD_AT: f32 = 0.57
+pub const GOOD_END: f32 = 0.70
+
+/// Where the player's body is, including a lean out of tall cover.
+pub fn body_at(g: Game) -> (f32, f32) { (g.x - g.nz * g.lean * 0.95, g.z + g.nx * g.lean * 0.95) }
+
+pub fn hurt_player(mut g: Game, amount: f32, fx: f32, fz: f32) {
+    if g.mode == DEAD || g.mode == ROLL && g.mode_t < 0.3 { return }
+    // Early waves hit softer; the ramp tops out around wave 12.
+    let bite: f32 = minf(1.3, 0.6 + g.wave.to_f32() * 0.06)
+    g.hp -= amount * bite * (if g.mode == SAW { 0.35 } else { 1.0 })
+    g.calm = 3.6
+    g.hurt_x = fx
+    g.hurt_z = fz
+    g.hurt_t = 1.0
+    note(mut g, E_HURT)
+    if g.hp <= 0.0 {
+        g.hp = 0.0
+        g.mode = DEAD
+        g.mode_t = 0.0
+        note(mut g, E_DEAD)
+    }
+}
+
+pub fn foe_height(f: Foe) -> f32 {
+    let full: f32 = match f.kind { 1 => 1.9, 2 => 0.95, 3 => 2.0, 4 => 2.5, _ => 3.2 }
+    full - f.crouch * 0.95
+}
+pub fn foe_radius(kind: u32) -> f32 { match kind { 2 => 0.5, 4 => 0.75, 5 => 1.0, _ => 0.46 } }
+
+pub fn hurt_foe(mut g: Game, i: u64, amount: f32, how: u32) {
+    let f = g.foes[i]
+    if f.kind == 0 || f.state == F_DEAD { return }
+    g.foes[i].hp = f.hp - amount
+    g.foes[i].flash = 0.12
+    if g.foes[i].hp <= 0.0 {
+        g.foes[i].state = F_DEAD
+        g.foes[i].t = 0.0
+        g.kills += 1
+        let base: u32 = match f.kind { 1 => 100, 2 => 60, 3 => 150, 4 => 300, _ => 1500 }
+        let bonus: u32 = if how == E_HEADSHOT { 50 } else if how == E_SAWKILL { 100 } else { 0 }
+        g.score += base + bonus
+        emit(mut g, E_KILL, f.x, foe_height(f) * 0.6, f.z, f.kind.to_f32(), how.to_f32(), (base + bonus).to_f32())
+    }
+}
+
+/// Everything near a blast takes damage that falls off with distance. Walls shield it.
+pub fn blast(mut g: Game, x: f32, y: f32, z: f32, reach: f32, power: f32, hurts_foes: bool) {
+    emit(mut g, E_BOOM, x, y, z, reach, 0.0, 0.0)
+    let up: f32 = maxf(y, 0.5)
+    if hurts_foes {
+        for i in 0..FOES {
+            let f = g.foes[i]
+            if f.kind != 0 && f.state != F_DEAD {
+                let d = len2(f.x - x, f.z - z)
+                if d < reach && clear(g, x, up, z, f.x, foe_height(f) * 0.7, f.z) { hurt_foe(mut g, i, power * (1.15 - d / reach), 0) }
+            }
+        }
+    }
+    let (bx, bz) = body_at(g)
+    let d = len2(bx - x, bz - z)
+    let mine: f32 = if hurts_foes { 0.35 } else { 1.0 }
+    if d < reach && clear(g, x, up, z, bx, g.height * 0.7, bz) { hurt_player(mut g, power * mine * (1.1 - d / reach), x, z) }
+}
+
+/// One pellet: from the camera through the crosshair, then checked again from the muzzle.
+priv fn pellet(mut g: Game, spread: f32, damage: f32) {
+    let yaw: f32 = g.yaw + (rnd(mut g) + rnd(mut g) - 1.0) * spread
+    let pitch: f32 = g.pitch + (rnd(mut g) + rnd(mut g) - 1.0) * spread
+    let (sy, cy) = std.f32.sin_cos(yaw)
+    let (sp, cp) = std.f32.sin_cos(pitch)
+    let dx: f32 = 0.0 - sy * cp
+    let dy: f32 = sp
+    let dz: f32 = 0.0 - cy * cp
+    let (bx, bz) = body_at(g)
+    // Skip whatever stands between the camera and the player.
+    let skip: f32 = maxf(0.0, (bx - g.cam_x) * dx + (bz - g.cam_z) * dz + 0.3)
+    let ox: f32 = g.cam_x + dx * skip
+    let oy: f32 = g.cam_y + dy * skip
+    let oz: f32 = g.cam_z + dz * skip
+    let best: f32 = ray_world(g, ox, oy, oz, dx, dy, dz, 70.0)
+    let who: u64 = FOES
+    for i in 0..FOES {
+        let f = g.foes[i]
+        if f.kind != 0 && f.state != F_DEAD {
+            let r = foe_radius(f.kind)
+            let flat: f32 = maxf(dx * dx + dz * dz, 0.0001)
+            let t: f32 = ((f.x - ox) * dx + (f.z - oz) * dz) / flat
+            let miss: f32 = len2(ox + dx * t - f.x, oz + dz * t - f.z)
+            let y: f32 = oy + dy * t
+            if t > 0.0 && t - r < best && miss < r && y > 0.0 && y < foe_height(f) {
+                best = maxf(0.05, t - r * 0.5)
+                who = i
+            }
+        }
+    }
+    let hx: f32 = ox + dx * best
+    let hy: f32 = oy + dy * best
+    let hz: f32 = oz + dz * best
+    let (rs, rc) = std.f32.sin_cos(g.yaw)
+    let mx: f32 = bx + rc * 0.28 - rs * 0.5
+    let mz: f32 = bz - rs * 0.28 - rc * 0.5
+    let my: f32 = maxf(1.38, g.height * 0.82)
+    let wx: f32 = hx - mx
+    let wy: f32 = hy - my
+    let wz: f32 = hz - mz
+    let wd: f32 = maxf(0.05, std.f32.sqrt(wx * wx + wy * wy + wz * wz))
+    let stop: f32 = ray_world(g, mx, my, mz, wx / wd, wy / wd, wz / wd, wd)
+    if stop < wd - 0.4 {
+        let cx: f32 = mx + wx / wd * stop
+        let cy2: f32 = my + wy / wd * stop
+        let cz: f32 = mz + wz / wd * stop
+        emit(mut g, E_SHOT, mx, my, mz, cx, cy2, cz)
+        emit(mut g, E_CHIP, cx, cy2, cz, 0.0, 0.0, 0.0)
+        return
+    }
+    emit(mut g, E_SHOT, mx, my, mz, hx, hy, hz)
+    if who < FOES {
+        let f = g.foes[who]
+        let head = hy > foe_height(f) - 0.36 && f.kind != SKITTER
+        let far: f32 = if g.gun == 1 { clampf(1.5 - best / 12.0, 0.15, 1.0) } else { 1.0 }
+        emit(mut g, E_FLESH, hx, hy, hz, dx, dy, dz)
+        if head { emit(mut g, E_HEADSHOT, hx, hy, hz, 0.0, 0.0, 0.0) }
+        hurt_foe(mut g, who, damage * far * (if head { 2.0 } else { 1.0 }), if head { E_HEADSHOT } else { 0 })
+    } else if best < 69.0 {
+        emit(mut g, E_CHIP, hx, hy, hz, 0.0, 0.0, 0.0)
+    }
+}
+
+priv fn start_reload(mut g: Game) {
+    let k = g.guns[g.gun.to_u64()]
+    if g.reload == 0.0 && k.mag < mag_size(g.gun) && k.reserve > 0 {
+        g.reload = 0.0001
+        g.jammed = 0
+        note(mut g, E_RELOAD)
+    }
+}
+
+priv fn finish_reload(mut g: Game) {
+    let i = g.gun.to_u64()
+    let k = g.guns[i]
+    let want: u32 = mag_size(g.gun) - k.mag
+    let take: u32 = if k.reserve < want { k.reserve } else { want }
+    g.guns[i].mag = k.mag + take
+    if g.gun != 3 { g.guns[i].reserve = k.reserve - take }
+    g.reload = 0.0
+    g.jammed = 0
+}
+
+priv fn guns(mut g: Game, dt: f32, held: u32, hit: u32) {
+    g.cool = cool(g.cool, dt)
+    g.swap_t = cool(g.swap_t, dt)
+    g.boost = cool(g.boost, dt)
+    g.bloom = cool(g.bloom, dt * 0.09)
+    let pick: u32 = if hit & B_W0 != 0 { 0 } else if hit & B_W1 != 0 { 1 } else if hit & B_W2 != 0 { 2 } else if hit & B_W3 != 0 { 3 } else { g.gun }
+    if pick != g.gun {
+        g.gun = pick
+        g.swap_t = 0.4
+        g.reload = 0.0
+        g.jammed = 0
+        g.boost = 0.0
+    }
+    let i = g.gun.to_u64()
+    if g.reload > 0.0 {
+        g.reload += dt / (reload_time(g.gun) * (if g.jammed != 0 { 1.45 } else { 1.0 }))
+        if hit & B_RELOAD != 0 && g.jammed == 0 {
+            if g.reload >= PERFECT_AT && g.reload < GOOD_AT {
+                finish_reload(mut g)
+                g.boost = 9.0
+                note(mut g, E_PERFECT)
+            } else if g.reload >= GOOD_AT && g.reload <= GOOD_END {
+                finish_reload(mut g)
+                note(mut g, E_GOOD)
+            } else if g.reload > 0.08 {
+                g.jammed = 1
+                note(mut g, E_JAM)
+            }
+        }
+        if g.reload >= 1.0 {
+            finish_reload(mut g)
+            note(mut g, E_LOADED)
+        }
+        return
+    }
+    if hit & B_RELOAD != 0 { start_reload(mut g) }
+    let busy = g.mode == RUN || g.mode == ROLL || g.mode == VAULT || g.mode == SAW || g.melee_t > 0.0
+    if busy || g.swap_t > 0.0 || g.cool > 0.0 || g.saw_t > 0.0 { return }
+    let wants = if g.gun < 2 { held & B_FIRE != 0 } else { hit & B_FIRE != 0 }
+    if !wants { return }
+    if g.guns[i].mag == 0 {
+        if g.guns[i].reserve == 0 { note(mut g, E_EMPTY); g_cool_click(mut g) } else { start_reload(mut g) }
+        return
+    }
+    g.guns[i].mag -= 1
+    g.cool = shot_gap(g.gun)
+    let loose: f32 = if g.aiming != 0 { 1.0 } else if g.mode == COVER { 5.0 } else { 2.6 }
+    let spread: f32 = shot_spread(g.gun) * loose + g.bloom + (if g.gun == 2 && g.aiming == 0 { 0.06 } else { 0.0 })
+    let damage: f32 = shot_damage(g.gun) * (if g.boost > 0.0 { 1.35 } else { 1.0 })
+    let pellets: u64 = if g.gun == 1 { 9 } else { 1 }
+    for _ in 0..pellets { pellet(mut g, spread, damage) }
+    if g.gun == 0 { g.bloom = minf(0.03, g.bloom + 0.0045) }
+    if g.guns[i].mag == 0 { start_reload(mut g) }
+}
+priv fn g_cool_click(mut g: Game) { g.cool = 0.3 }
+
+/// Nearest wall face within `reach` that the direction (dx, dz) leads into.
+pub fn find_cover(g: Game, dx: f32, dz: f32, reach: f32) -> (u32, f32, f32) {
+    let best: f32 = reach
+    let out: (u32, f32, f32) = (NOWHERE, 0.0, 0.0)
+    for i in 0..COVERS {
+        let k = g.blocks[i]
+        for side in 0..4u64 {
+            let nx: f32 = if side == 0 { 1.0 } else if side == 1 { -1.0 } else { 0.0 }
+            let nz: f32 = if side == 2 { 1.0 } else if side == 3 { -1.0 } else { 0.0 }
+            let away: f32 = (g.x - k.x) * nx + (g.z - k.z) * nz - (k.hx * absf(nx) + k.hz * absf(nz))
+            let along: f32 = absf((g.x - k.x) * nz) + absf((g.z - k.z) * nx) - (k.hx * absf(nz) + k.hz * absf(nx))
+            let facing: f32 = 0.0 - (dx * nx + dz * nz)
+            if away > 0.0 && away < best && along < 0.7 && facing > 0.45 {
+                best = away
+                out = (i.to_u32(), nx, nz)
+            }
+        }
+    }
+    out
+}
+
+priv fn enter_cover(mut g: Game, c: u32, nx: f32, nz: f32) {
+    let k = g.blocks[c.to_u64()]
+    g.mode = COVER
+    g.mode_t = 0.0
+    g.cover = c
+    g.nx = nx
+    g.nz = nz
+    g.lean = 0.0
+    g.leave_t = 0.0
+    if nx != 0.0 {
+        g.x = k.x + nx * (k.hx + 0.46)
+        g.z = clampf(g.z, k.z - k.hz + 0.1, k.z + k.hz - 0.1)
+    } else {
+        g.z = k.z + nz * (k.hz + 0.46)
+        g.x = clampf(g.x, k.x - k.hx + 0.1, k.x + k.hx - 0.1)
+    }
+    note(mut g, E_SLAM)
+}
+
+priv fn leave_cover(mut g: Game) {
+    let (bx, bz) = body_at(g)
+    g.x = bx
+    g.z = bz
+    g.mode = STAND
+    g.cover = NOWHERE
+    g.nx = 0.0
+    g.nz = 0.0
+    g.lean = 0.0
+}
+
+priv fn start_roll(mut g: Game, dx: f32, dz: f32) {
+    if g.mode == COVER { leave_cover(mut g) }
+    g.mode = ROLL
+    g.mode_t = 0.0
+    g.dx = dx
+    g.dz = dz
+    note(mut g, E_ROLL)
+}
+
+/// Closest living enemy the saw or a rifle butt could reach.
+priv fn in_reach(g: Game, reach: f32) -> u64 {
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let best: f32 = reach
+    let who: u64 = FOES
+    for i in 0..FOES {
+        let f = g.foes[i]
+        if f.kind != 0 && f.state != F_DEAD && f.state != F_RISE {
+            let dx: f32 = f.x - g.x
+            let dz: f32 = f.z - g.z
+            let d: f32 = maxf(0.01, len2(dx, dz) - foe_radius(f.kind) + 0.46)
+            if d < best && (0.0 - dx * s - dz * c) / maxf(0.01, len2(dx, dz)) > 0.3 { best = d; who = i }
+        }
+    }
+    who
+}
+
+priv fn saw(mut g: Game, dt: f32, held: u32) {
+    g.melee_t = cool(g.melee_t, dt)
+    let near = in_reach(g, 2.1)
+    g.near_foe = near.to_u32()
+    if g.mode == ROLL || g.mode == VAULT || g.mode == SAW { g.saw_t = 0.0; return }
+    if held & B_SAW != 0 {
+        if g.saw_t == 0.0 { note(mut g, E_SAW) }
+        g.saw_t += dt
+        g.gun = 0
+        g.reload = 0.0
+        if g.saw_t > 0.32 && near < FOES {
+            if g.foes[near].kind == WARLORD {
+                hurt_foe(mut g, near, 130.0 * dt, E_SAWKILL)
+            } else {
+                if g.mode == COVER { leave_cover(mut g) }
+                g.mode = SAW
+                g.mode_t = 0.0
+                g.saw_foe = near.to_u32()
+                g.foes[near].state = F_SAWN
+                g.foes[near].crouch = 0.0
+            }
+        }
+    } else {
+        if g.saw_t > 0.0 && g.saw_t < 0.25 && g.melee_t == 0.0 {
+            g.melee_t = 0.55
+            note(mut g, E_MELEE)
+            if near < FOES {
+                let f = g.foes[near]
+                emit(mut g, E_FLESH, f.x, 1.3, f.z, 0.0, 0.3, 0.0)
+                hurt_foe(mut g, near, 65.0, 0)
+                if g.foes[near].state == F_LIVE && f.kind != WARLORD { g.foes[near].state = F_STUN; g.foes[near].t = 0.8 }
+            }
+        }
+        g.saw_t = 0.0
+    }
+}
+
+priv fn throw_frag(mut g: Game) {
+    if g.frags == 0 { note(mut g, E_EMPTY); return }
+    for i in 0..SHELLS {
+        if g.shells[i].kind == 0 {
+            g.frags -= 1
+            let (s, c) = std.f32.sin_cos(g.yaw)
+            let push: f32 = 13.0
+            let (bx, bz) = body_at(g)
+            g.shells[i] = Shell {
+                kind: 1, x: bx, y: 1.75, z: bz,
+                vx: 0.0 - s * push, vy: 4.6 + g.pitch * 11.0, vz: 0.0 - c * push, fuse: 2.1,
+            }
+            note(mut g, E_THROW)
+            return
+        }
+    }
+}
+
+priv fn camera(mut g: Game, dt: f32) {
+    let low = g.mode == COVER && g.blocks[g.cover.to_u64() % COVERS].h < 2.0
+    let up: f32 = if g.mode == RUN { 1.2 } else if g.aiming != 0 { 1.85 } else if low { 1.5 } else if g.mode == ROLL { 1.2 } else if g.mode == DEAD { 2.6 } else { 1.82 }
+    let side: f32 = if g.mode == RUN { 0.45 } else if g.aiming != 0 { 0.82 } else { 0.78 }
+    let back: f32 = if g.mode == RUN { 2.5 } else if g.aiming != 0 { 2.0 } else if g.mode == SAW { 2.2 } else if g.mode == DEAD { 4.5 } else { 2.9 }
+    g.cam_up = ease(g.cam_up, up, 9.0, dt)
+    g.cam_side = ease(g.cam_side, side, 9.0, dt)
+    g.cam_back = ease(g.cam_back, back, 9.0, dt)
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let (sp, cp) = std.f32.sin_cos(g.pitch)
+    let (bx, bz) = body_at(g)
+    let hx: f32 = bx
+    let hy: f32 = g.cam_up
+    let hz: f32 = bz
+    let vx: f32 = c * g.cam_side + s * cp * g.cam_back
+    let vy: f32 = 0.0 - sp * g.cam_back
+    let vz: f32 = 0.0 - s * g.cam_side + c * cp * g.cam_back
+    let d: f32 = maxf(0.1, std.f32.sqrt(vx * vx + vy * vy + vz * vz))
+    let room: f32 = ray_world(g, hx, hy, hz, vx / d, vy / d, vz / d, d + 0.25)
+    let k: f32 = clampf((room - 0.25) / d, 0.05, 1.0)
+    g.cam_x = clampf(hx + vx * k, 0.3 - HALF_X, HALF_X - 0.3)
+    g.cam_y = maxf(0.25, hy + vy * k)
+    g.cam_z = clampf(hz + vz * k, 0.3 - HALF_Z, HALF_Z - 0.3)
+}
+
+priv fn walk(mut g: Game, dx: f32, dz: f32, speed: f32, dt: f32) {
+    let (nx, nz) = push_out(g, g.x + dx * speed * dt, g.z + dz * speed * dt, 0.45)
+    g.speed = len2(nx - g.x, nz - g.z) / maxf(dt, 0.0001)
+    g.x = nx
+    g.z = nz
+}
+
+/// Move the player one step. `mx` is right, `mz` is forward, both -1..1.
+pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
+    let hit: u32 = held & (held ^ g.prev)
+    let let_go: u32 = g.prev & (held ^ g.prev)
+    g.prev = held
+    g.mode_t += dt
+    g.hurt_t = cool(g.hurt_t, dt)
+    if g.mode == DEAD { g.speed = 0.0; g.height = 0.4; g.aiming = 0; camera(mut g, dt); return }
+    g.calm = cool(g.calm, dt)
+    if g.calm == 0.0 { g.hp = minf(100.0, g.hp + 32.0 * dt) }
+
+    let (s, c) = std.f32.sin_cos(g.yaw)
+    let wx: f32 = c * mx - s * mz
+    let wz: f32 = 0.0 - s * mx - c * mz
+    let push: f32 = minf(1.0, len2(wx, wz))
+    let moving = push > 0.2
+    let ux: f32 = if moving { wx / maxf(0.001, len2(wx, wz)) } else { 0.0 - s }
+    let uz: f32 = if moving { wz / maxf(0.001, len2(wx, wz)) } else { 0.0 - c }
+    g.aiming = if held & B_AIM != 0 && g.mode != RUN && g.mode != ROLL && g.mode != VAULT && g.mode != SAW { 1 } else { 0 }
+
+    let (hint, _, _) = find_cover(g, ux, uz, 2.0)
+    g.near_cover = if g.mode == COVER { NOWHERE } else { hint }
+
+    // The action button: slam into cover, vault, roll on a tap, sprint on a hold.
+    if hit & B_ACTION != 0 {
+        g.press_t = 0.0001
+        if g.mode == COVER {
+            let k = g.blocks[g.cover.to_u64()]
+            let into: f32 = 0.0 - (wx * g.nx + wz * g.nz)
+            if moving && into > 0.5 && k.h < 2.0 {
+                let deep: f32 = 2.0 * (k.hx * absf(g.nx) + k.hz * absf(g.nz)) + 1.3
+                g.dx = 0.0 - g.nx * deep
+                g.dz = 0.0 - g.nz * deep
+                leave_cover(mut g)
+                g.mode = VAULT
+                g.mode_t = 0.0
+                note(mut g, E_VAULT)
+            } else if moving {
+                start_roll(mut g, ux, uz)
+            } else {
+                leave_cover(mut g)
+            }
+            g.press_t = 0.0
+        } else if g.mode == STAND || g.mode == RUN {
+            let (k, nx, nz) = find_cover(g, ux, uz, if g.mode == RUN { 3.2 } else { 2.0 })
+            if k != NOWHERE {
+                enter_cover(mut g, k, nx, nz)
+                g.press_t = 0.0
+            }
+        }
+    }
+    if g.press_t > 0.0 {
+        g.press_t += dt
+        if let_go & B_ACTION != 0 {
+            if g.press_t < 0.22 && moving && (g.mode == STAND || g.mode == RUN) { start_roll(mut g, ux, uz) }
+            g.press_t = 0.0
+        }
+    }
+    let sprint = held & B_RUN != 0 || held & B_ACTION != 0 && g.press_t > 0.22
+    if sprint && moving && mz > 0.1 && g.mode == STAND && g.saw_t == 0.0 { g.mode = RUN; g.mode_t = 0.0 }
+    if g.mode == RUN && (!sprint || !moving || mz < 0.1) { g.mode = STAND }
+
+    if g.mode == STAND {
+        g.body = g.yaw
+        g.height = 1.8
+        walk(mut g, ux, uz, push * (if g.aiming != 0 { 1.9 } else if g.saw_t > 0.0 { 2.2 } else { 3.6 }), dt)
+        if !moving { g.speed = 0.0 }
+    } else if g.mode == RUN {
+        // Head down, committed: mostly forward with a little steering.
+        let rx: f32 = 0.0 - s + c * mx * 0.35
+        let rz: f32 = 0.0 - c - s * mx * 0.35
+        let n: f32 = len2(rx, rz)
+        g.body = std.f32.atan2(0.0 - rx, 0.0 - rz)
+        g.height = 1.35
+        walk(mut g, rx / n, rz / n, 6.4, dt)
+    } else if g.mode == ROLL {
+        g.body = std.f32.atan2(0.0 - g.dx, 0.0 - g.dz)
+        g.height = 0.9
+        walk(mut g, g.dx, g.dz, 7.2 * (1.15 - g.mode_t), dt)
+        if g.mode_t > 0.55 { g.mode = STAND }
+    } else if g.mode == VAULT {
+        g.body = std.f32.atan2(0.0 - g.dx, 0.0 - g.dz)
+        g.height = 1.5
+        let share: f32 = minf(dt, maxf(0.0, 0.5 - (g.mode_t - dt))) / 0.5
+        g.x += g.dx * share
+        g.z += g.dz * share
+        let rise: f32 = 1.0 - absf(g.mode_t / 0.25 - 1.0)
+        g.y = maxf(0.0, rise) * 0.95
+        if g.mode_t >= 0.5 {
+            g.y = 0.0
+            g.mode = STAND
+            let (nx, nz) = push_out(g, g.x, g.z, 0.45)
+            g.x = nx
+            g.z = nz
+            // Landing boots first staggers whoever was hiding on the other side.
+            for i in 0..FOES {
+                let f = g.foes[i]
+                if f.kind != 0 && f.state == F_LIVE && f.kind != WARLORD && len2(f.x - nx, f.z - nz) < 1.7 {
+                    g.foes[i].state = F_STUN
+                    g.foes[i].t = 1.4
+                    hurt_foe(mut g, i, 40.0, 0)
+                }
+            }
+        }
+    } else if g.mode == COVER {
+        let k = g.blocks[g.cover.to_u64()]
+        let low = k.h < 2.0
+        let tx: f32 = 0.0 - g.nz
+        let tz: f32 = g.nx
+        let slide: f32 = wx * tx + wz * tz
+        let half: f32 = k.hx * absf(tx) + k.hz * absf(tz) - 0.12
+        let at: f32 = (g.x - k.x) * tx + (g.z - k.z) * tz
+        let want: f32 = clampf(at + slide * (if g.aiming != 0 { 1.2 } else { 2.9 }) * dt, 0.0 - half, half)
+        g.x += tx * (want - at)
+        g.z += tz * (want - at)
+        g.speed = absf(want - at) / maxf(dt, 0.0001)
+        let shooting = g.aiming != 0 || held & B_FIRE != 0 && g.reload == 0.0
+        let lean_to: f32 = if low || !shooting { 0.0 } else if want > half - 0.8 && half - want <= want + half { 1.0 } else if want < 0.8 - half { -1.0 } else { 0.0 }
+        g.lean = ease(g.lean, lean_to * (1.0 + (half - absf(want)) / 0.95), 12.0, dt)
+        g.height = if low { if g.aiming != 0 { 1.8 } else if shooting { 1.4 } else { 1.0 } } else { 1.8 }
+        g.body = if g.aiming != 0 || shooting { g.yaw } else { std.f32.atan2(g.nx, g.nz) }
+        let away: f32 = wx * g.nx + wz * g.nz
+        g.leave_t = if away > 0.6 { g.leave_t + dt } else { 0.0 }
+        if g.leave_t > 0.16 || !low && g.aiming != 0 && lean_to == 0.0 { leave_cover(mut g) }
+    } else if g.mode == SAW {
+        let i = g.saw_foe.to_u64() % FOES
+        let f = g.foes[i]
+        g.speed = 0.0
+        g.height = 1.8
+        g.body = std.f32.atan2(g.x - f.x, g.z - f.z)
+        let d: f32 = maxf(0.1, len2(g.x - f.x, g.z - f.z))
+        g.foes[i].x = g.x + (f.x - g.x) / d * 1.05
+        g.foes[i].z = g.z + (f.z - g.z) / d * 1.05
+        g.foes[i].yaw = g.body + 3.14159
+        if (g.mode_t * 20.0).to_u64() != ((g.mode_t - dt) * 20.0).to_u64() { emit(mut g, E_FLESH, g.foes[i].x, 1.35, g.foes[i].z, 0.0, 1.0, 0.0) }
+        if g.mode_t > 1.15 {
+            emit(mut g, E_SAWKILL, f.x, 1.3, f.z, 0.0, 0.0, 0.0)
+            hurt_foe(mut g, i, 100000.0, E_SAWKILL)
+            g.mode = STAND
+            g.saw_t = 0.0
+            g.melee_t = 0.35
+        }
+    }
+    saw(mut g, dt, held)
+    camera(mut g, dt)
+    if hit & B_FRAG != 0 && g.mode != SAW && g.mode != ROLL && g.mode != VAULT { throw_frag(mut g) }
+    guns(mut g, dt, held, hit)
+    for i in 0..2u64 {
+        let k = g.crates[i]
+        if k.live != 0 && len2(k.x - g.x, k.z - g.z) < 1.5 {
+            g.crates[i].live = 0
+            for w in 0..4u64 { g.guns[w].reserve = max_reserve(w.to_u32()) }
+            g.frags = 4
+            note(mut g, E_PICKUP)
+        }
+    }
+}
