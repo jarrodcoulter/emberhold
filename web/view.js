@@ -70,7 +70,8 @@ window.View = (() => {
   const HERE = (document.currentScript?.src || location.href).replace(/[^/]*$/, '');
   const tex = (name, srgb, wrap = true) => new Promise((ok, no) => new T.TextureLoader().load(HERE + 'tex/' + name + '.webp', t => { if (wrap) t.wrapS = t.wrapT = T.RepeatWrapping; t.anisotropy = coarse ? 2 : 6; TX[name] = t; ok(t); }, undefined, () => no(Error('missing texture ' + name))));
   async function bin(name) {
-    const b = await (await fetch(HERE + 'models/' + name + '.bin')).arrayBuffer(), n = new DataView(b).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n))).m;
+    // Base64 text, because hosts may refuse to serve raw binary files to public visitors.
+    const b = Uint8Array.from(atob(await (await fetch(HERE + 'models/' + name + '.txt')).text()), c => c.charCodeAt(0)).buffer, n = new DataView(b).getUint32(0, true), head = JSON.parse(new TextDecoder().decode(new Uint8Array(b, 4, n))).m;
     for (const k in head) {
       const h = head[k], v = h.v; let at = 4 + n + h.at; const al = () => at = (at + 3) & ~3, take = (A, c) => { al(); const a = new A(b, at, c); at += a.byteLength; return a; };
       const q = take(Int16Array, v * 3), p = new Float32Array(v * 3); for (let i = 0; i < v * 3; i++) p[i] = q[i] * h.k + h.c[i % 3];

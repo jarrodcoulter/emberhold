@@ -16,6 +16,6 @@ The stone layouts, joints, cracks, moss and stains were generated and composited
 ## Original work made for this game
 
 - `tex/detail.webp`, `tex/fx.webp`: generated procedurally.
-- `models/chars.bin`, `models/props.bin`, `models/env.bin`: every soldier, creature, weapon, supply and ruin was modelled as signed distance
+- `models/chars.txt`, `models/props.txt`, `models/env.txt` (base64): every soldier, creature, weapon, supply and ruin was modelled as signed distance
   fields and baked to meshes. No third-party models.
 - `view.js`: shaders, animation, ragdolls, particles and post-processing.
