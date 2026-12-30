@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <title>Emberhold horde</title>
-<meta name="claude:search" content="A 3D third-person cover shooter with endless horde waves. Hold a ruined cathedral courtyard, slam into cover, sprint, roll, vault, time quick reloads and use a chainsaw rifle. Dusty stone, smoke and ember light. Plays with mouse and keyboard, gamepad or touch. Also: wave survival, third-person shooter.">
+<meta name="claude:search" content="A 3D third-person cover shooter with endless horde waves. Hold a ruined cathedral courtyard, slam into cover, sprint, roll, vault, time quick reloads and use a chainsaw rifle. Between waves, scavenge weapons, armor and ammo dropped around the map. Dusty stone, smoke and ember light. Plays with mouse and keyboard, gamepad or touch. Also: wave survival, third-person shooter.">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;900&family=Saira+Semi+Condensed:wght@400;600&display=swap">
 <style>
@@ -12,8 +12,8 @@ html,body{height:100%;margin:0;overflow:hidden;background:var(--ash);color:var(-
 #gl{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none;outline:0}
 .lay{position:fixed;inset:0;pointer-events:none}
 #grime{background:radial-gradient(ellipse at center,transparent 60%,#0b080566 100%)}
-#pain{background:radial-gradient(ellipse at center,transparent 28%,#7d0c06 115%);opacity:0}
-#hud b,#ban,h1,h2{font-family:var(--big);font-weight:900;line-height:1}
+#pain{background:radial-gradient(ellipse at center,transparent 52%,#7d0c06cc 112%);opacity:0}
+#hud b,h1,h2{font-family:var(--big);font-weight:900;line-height:1}
 #tl{position:absolute;left:16px;top:14px;text-shadow:0 1px 4px #000}#tl b{font-size:40px;display:block}#tl span{display:block}
 #tr{position:absolute;right:16px;top:14px;width:230px;text-align:right;text-shadow:0 1px 4px #000}#tr b{font-size:44px}#tr b small{font-size:22px;opacity:.75;font-weight:700}
 #gn{font-weight:600}
@@ -24,7 +24,15 @@ html,body{height:100%;margin:0;overflow:hidden;background:var(--ash);color:var(-
 #ret{position:absolute;left:50%;top:50%}#ret i{position:absolute;background:#fff;box-shadow:0 0 3px #000}
 #hit{position:absolute;left:50%;top:50%;width:34px;height:34px;margin:-17px;opacity:0}
 #dir{position:absolute;left:50%;top:50%;width:0;height:0;opacity:0}#dir i{position:absolute;left:-46px;top:-150px;width:92px;height:22px;background:var(--red);clip-path:polygon(0 100%,50% 0,100% 100%,50% 55%)}
-#ban{position:absolute;left:0;right:0;top:24%;text-align:center;font-size:clamp(40px,8vw,84px);opacity:0;text-shadow:0 3px 18px #000}#ban small{display:block;font:600 18px/1.4 "Saira Semi Condensed",sans-serif}
+#wave{position:absolute;left:0;right:0;top:20%;text-align:center;padding:14px 12px 16px;background:linear-gradient(90deg,transparent,#5c0d06e0 22%,#5c0d06e0 78%,transparent);opacity:0;transform:scaleY(.2);transition:transform .18s ease-out,opacity .18s}
+#wave.on{opacity:1;transform:none}#wave.good{background:linear-gradient(90deg,transparent,#14312ee0 22%,#14312ee0 78%,transparent)}
+#wave b{display:block;font-size:clamp(52px,11vw,120px);text-shadow:0 4px 0 #0008}#wave span{font-weight:600;font-size:clamp(16px,2.4vw,22px)}
+#count{position:absolute;left:50%;top:12px;transform:translateX(-50%);text-align:center;text-shadow:0 1px 5px #000;font-weight:600;white-space:nowrap}#count b{display:block;font-size:46px}#count.hot b{color:#ff5a3c;font-size:92px}#count kbd{margin-right:6px}
+#marks i{position:absolute;left:0;top:0;font:600 13px/1.15 "Saira Semi Condensed",sans-serif;text-align:center;text-shadow:0 1px 3px #000,0 0 6px #000;width:110px;margin-left:-55px;will-change:transform}#marks i::before{content:"";display:block;width:11px;height:11px;margin:0 auto 3px;background:var(--c);transform:rotate(45deg);box-shadow:0 0 0 2px #0009}
+#log{position:absolute;right:16px;bottom:24%;text-align:right;font:700 24px/1.25 var(--big);text-shadow:0 1px 4px #000}#log div{animation:lg 2.6s forwards}@keyframes lg{0%{opacity:0;transform:translateX(24px)}8%,75%{opacity:1;transform:none}100%{opacity:0}}
+#plate{height:7px;width:150px;border:1px solid #7fdcff88;background:#0c0a08aa;margin-top:7px}#plate i{display:block;height:100%;background:var(--blue)}
+#slots{display:flex;gap:4px;justify-content:flex-end;margin-top:6px}#slots s{text-decoration:none;font:700 17px/24px var(--big);width:26px;text-align:center;background:#0c0a0899;opacity:.35}#slots s.own{opacity:1}#slots s.now{background:var(--bone);color:var(--ash)}
+@media(prefers-reduced-motion:reduce){#wave{transition:none;transform:none}#log div{animation:none}}
 #tip{position:absolute;left:0;right:0;bottom:19%;text-align:center;font-weight:600;font-size:18px;text-shadow:0 1px 5px #000}#tip kbd{margin-right:6px}
 #pts{position:absolute;left:50%;top:56%;transform:translateX(40px);font:700 22px var(--big);text-shadow:0 1px 4px #000;opacity:0}
 #scope{background:radial-gradient(circle at center,transparent 0 34vmin,#050403 34.5vmin);opacity:0}#scope::before,#scope::after{content:"";position:absolute;background:#0a0806cc}#scope::before{left:50%;top:0;bottom:0;width:1px}#scope::after{top:50%;left:0;right:0;height:1px}
@@ -36,18 +44,19 @@ button{font:700 24px/1 var(--big);min-height:52px;padding:0 26px;border:0;backgr
 dl{display:grid;grid-template-columns:repeat(auto-fill,minmax(215px,1fr));gap:8px 22px;margin:14px 0 0}dl div{display:flex;align-items:center;gap:9px}dt{flex:none}dd{margin:0}
 #touch div{position:absolute;pointer-events:auto;touch-action:none}#touch .k{width:62px;height:62px;border-radius:50%;background:#14110e88;border:2px solid #efe6d488;display:grid;place-items:center;font-weight:600;font-size:14px}#touch .k.on{background:var(--red)}
 #stick{left:22px;bottom:26px;width:130px;height:130px;border-radius:50%;background:#14110e55;border:2px solid #efe6d455}#stick i{position:absolute;left:37px;top:37px;width:52px;height:52px;border-radius:50%;background:#efe6d499}
-@media(max-width:600px){#tl b{font-size:30px}#tr{width:150px}#tr b{font-size:32px}#ring{width:110px;height:110px;margin-left:-55px}}
-@media(max-height:560px){h1{font-size:54px}#menu{background:#14110ed9}}
+@media(max-width:600px){#log{bottom:auto;top:190px;font-size:20px}#plate{width:110px}#count{top:112px}#count.hot b{font-size:64px}#slots s{width:20px}#tl b{font-size:30px}#tr{width:150px}#tr b{font-size:32px}#ring{width:110px;height:110px;margin-left:-55px}}
+@media(max-height:560px){#touch .k-pause{top:10px;left:calc(50% + 96px)}#touch .k-ready{top:10px;left:calc(50% - 142px)}#touch .k-gun{right:262px!important;bottom:26px!important}#wave{top:26%;padding:6px}#wave b{font-size:52px}#count.hot b{font-size:56px}h1{font-size:54px}#menu{background:#14110ed9}}
 </style></head><body>
 <canvas id="gl" tabindex="0" aria-label="Game view"></canvas>
 <div id="grime" class="lay"></div><div id="pain" class="lay"></div><div id="scope" class="lay"></div>
 <div id="hud" class="lay" hidden>
-  <div id="tl"><b id="wv">Wave 1</b><span id="lf"></span><span id="sc"></span></div>
-  <div id="tr"><div id="gn"></div><b id="am"></b><div id="bar"><i id="fill"></i><i id="ok"></i><i id="pf"></i><i id="tk"></i></div><span id="fr"></span></div>
+  <div id="tl"><b id="wv">Wave 1</b><span id="lf"></span><span id="sc"></span><div id="plate" hidden><i></i></div></div>
+  <div id="tr"><div id="gn"></div><b id="am"></b><div id="bar"><i id="fill"></i><i id="ok"></i><i id="pf"></i><i id="tk"></i></div><span id="fr"></span><div id="slots"></div></div>
+  <div id="marks"></div><div id="count" hidden></div><div id="wave" role="status"><b></b><span></span></div><div id="log"></div>
   <svg id="ring" viewBox="0 0 100 100" fill="none" stroke="#e23a22" stroke-width="7"><circle cx="50" cy="50" r="38"/><path d="M50 12V34L38 48 56 58 47 88M22 24 38 48M56 58 80 66" stroke-width="5"/></svg>
   <div id="ret"><i></i><i></i><i></i><i></i></div>
   <svg id="hit" viewBox="0 0 34 34" stroke="#fff" stroke-width="3"><path d="M4 4l8 8M30 4l-8 8M4 30l8-8M30 30l-8-8"/></svg>
-  <div id="dir"><i></i></div><div id="pts"></div><div id="ban"></div><div id="tip"></div>
+  <div id="dir"><i></i></div><div id="pts"></div><div id="tip"></div>
 </div>
 <div id="touch" class="lay" hidden><div id="stick"><i></i></div></div>
 <div id="menu"><div><h1 id="ttl">Emberhold</h1><p id="msg">Loading the courtyard…</p><div id="btn"></div><dl id="keys"></dl></div></div>

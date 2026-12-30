@@ -8,7 +8,7 @@ pub fn start(mut g: Game, seed: u32, wave: u32, score: u32) {
     g.score = score
     g.wave = if wave == 0 { 1 } else if wave > 999 { 999 } else { wave }
     g.phase = 0
-    g.phase_t = 5.0
+    g.phase_t = FIRST_BREAK
     g.to_spawn = 0
     g.alive = 0
     g.spawn_t = 0.0
@@ -54,14 +54,23 @@ pub fn start(mut g: Game, seed: u32, wave: u32, score: u32) {
     g.flow_t = 0.0
     g.near_cover = NOWHERE
     g.near_foe = FOES.to_u32()
-    for i in 0..4u64 { g.guns[i] = Gun { mag: mag_size(i.to_u32()), reserve: max_reserve(i.to_u32()) } }
-    g.crates[0] = Crate { live: 1, x: -16.0, z: 0.0 }
-    g.crates[1] = Crate { live: 1, x: 16.0, z: 0.0 }
+    g.armor = 0.0
+    g.stride = 0.0
+    g.drop_t = 18.0
+    g.near_loot = 0
+    // Start light and scavenge the rest. A later start gets what an earlier break would have given.
+    g.owned = bit(RIFLE) | bit(SIDEARM) | (if g.wave > 1 { bit(SHOTGUN) } else { 0 }) | (if g.wave > 2 { bit(SNIPER) } else { 0 })
+    for i in 0..GUNS { g.guns[i] = Gun { mag: mag_size(i.to_u32()), reserve: max_reserve(i.to_u32()) } }
+    g.guns[4].mag = 0
+    g.guns[5].mag = 0
+    g.guns[0].reserve = 240
+    for i in 0..LOOTS { g.loot[i] = Loot { kind: 0, x: 0.0, z: 0.0, age: 0.0, life: 0.0 } }
     for i in 0..FOES { g.foes[i].kind = 0; g.foes[i].spot = NOWHERE; g.foes[i].state = 0 }
     for i in 0..SHELLS { g.shells[i].kind = 0 }
     g.seal = 0xB100D
     build_world(mut g)
     flood(mut g)
+    supply_drop(mut g)
 }
 
 /// Which enemy comes next. Later waves mix in heavier ones.
@@ -73,15 +82,22 @@ priv fn choose(mut g: Game) -> u32 {
     if r < heavy { BRUISER } else if r < heavy + rush { BREAKER } else if r < heavy + rush + 0.3 { SKITTER } else { RIFLER }
 }
 
-priv fn waves(mut g: Game, dt: f32) {
+priv fn waves(mut g: Game, dt: f32, held: u32) {
     if g.mode == DEAD { return }
     if g.phase == 0 {
+        let before: u32 = g.phase_t.to_u32()
         g.phase_t = cool(g.phase_t, dt)
+        if held & B_READY != 0 && g.phase_t > 5.0 { g.phase_t = 5.0 }
+        // Count down the last five seconds aloud.
+        if g.phase_t > 0.0 && g.phase_t.to_u32() < 5 && (before != g.phase_t.to_u32() || before == 5) {
+            emit(mut g, E_COUNT, g.x, 1.0, g.z, (g.phase_t.to_u32() + 1).to_f32(), 0.0, 0.0)
+        }
         if g.phase_t == 0.0 {
             g.phase = 1
             let n: u32 = 4 + g.wave * 2
             g.to_spawn = if n > 34 { 34 } else { n }
-            g.spawn_t = 0.5
+            g.spawn_t = 1.6
+            g.drop_t = 16.0
             note(mut g, E_WAVE)
         }
         return
@@ -95,11 +111,10 @@ priv fn waves(mut g: Game, dt: f32) {
     }
     if g.to_spawn == 0 && g.alive == 0 {
         g.phase = 0
-        g.phase_t = 9.0
+        g.phase_t = BREAK
         g.score += 250 * g.wave
         g.wave += 1
-        g.crates[0].live = 1
-        g.crates[1].live = 1
+        supply_drop(mut g)
         note(mut g, E_CLEAR)
     }
 }
@@ -114,7 +129,8 @@ pub fn advance(mut g: Game, dt_in: f32, mx: f32, mz: f32, yaw: f32, pitch: f32, 
     step_player(mut g, dt, clampf(mx, -1.0, 1.0), clampf(mz, -1.0, 1.0), held)
     g.flow_t = cool(g.flow_t, dt)
     if g.flow_t == 0.0 { flood(mut g); g.flow_t = 0.25 }
-    waves(mut g, dt)
+    step_loot(mut g, dt)
+    waves(mut g, dt, held)
     step_foes(mut g, dt)
     step_shells(mut g, dt)
 }

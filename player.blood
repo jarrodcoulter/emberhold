@@ -1,12 +1,12 @@
 /// The player: movement, cover, guns, saw, frags and camera.
 namespace emberhold;
 
-pub fn mag_size(gun: u32) -> u32 { match gun { 0 => 60, 1 => 8, 2 => 1, _ => 12 } }
-pub fn max_reserve(gun: u32) -> u32 { match gun { 0 => 420, 1 => 40, 2 => 24, _ => 144 } }
+pub fn mag_size(gun: u32) -> u32 { match gun { 0 => 60, 1 => 8, 2 => 1, 3 => 12, 4 => 200, _ => 5 } }
+pub fn max_reserve(gun: u32) -> u32 { match gun { 0 => 420, 1 => 40, 2 => 24, 3 => 144, _ => 0 } }
 pub fn reload_time(gun: u32) -> f32 { match gun { 0 => 2.4, 1 => 2.7, 2 => 2.2, _ => 1.7 } }
-priv fn shot_gap(gun: u32) -> f32 { match gun { 0 => 0.095, 1 => 0.85, 2 => 0.5, _ => 0.17 } }
-priv fn shot_damage(gun: u32) -> f32 { match gun { 0 => 14.0, 1 => 15.0, 2 => 170.0, _ => 24.0 } }
-priv fn shot_spread(gun: u32) -> f32 { match gun { 0 => 0.014, 1 => 0.062, 2 => 0.0, _ => 0.008 } }
+priv fn shot_gap(gun: u32) -> f32 { match gun { 0 => 0.095, 1 => 0.8, 2 => 0.5, 3 => 0.17, 4 => 0.06, _ => 1.1 } }
+priv fn shot_damage(gun: u32) -> f32 { match gun { 0 => 14.0, 1 => 15.0, 2 => 170.0, 3 => 24.0, 4 => 17.0, _ => 0.0 } }
+priv fn shot_spread(gun: u32) -> f32 { match gun { 0 => 0.014, 1 => 0.062, 2 => 0.0, 3 => 0.008, 4 => 0.022, _ => 0.0 } }
 
 /// Quick reload: tap again inside the window. Perfect is the first sliver, good is the rest.
 pub const PERFECT_AT: f32 = 0.50
@@ -20,7 +20,12 @@ pub fn hurt_player(mut g: Game, amount: f32, fx: f32, fz: f32) {
     if g.mode == DEAD || g.mode == ROLL && g.mode_t < 0.3 { return }
     // Early waves hit softer; the ramp tops out around wave 12.
     let bite: f32 = minf(1.3, 0.6 + g.wave.to_f32() * 0.06)
-    g.hp -= amount * bite * (if g.mode == SAW { 0.35 } else { 1.0 })
+    let hit: f32 = amount * bite * (if g.mode == SAW { 0.35 } else { 1.0 })
+    // Plates soak up most of a hit until they break.
+    let soak: f32 = minf(g.armor, hit * 0.7)
+    if g.armor > 0.0 && g.armor - soak <= 0.0 { note(mut g, E_ARMOR_BREAK) }
+    g.armor -= soak
+    g.hp -= hit - soak
     g.calm = 3.6
     g.hurt_x = fx
     g.hurt_z = fz
@@ -52,6 +57,7 @@ pub fn hurt_foe(mut g: Game, i: u64, amount: f32, how: u32) {
         let base: u32 = match f.kind { 1 => 100, 2 => 60, 3 => 150, 4 => 300, _ => 1500 }
         let bonus: u32 = if how == E_HEADSHOT { 50 } else if how == E_SAWKILL { 100 } else { 0 }
         g.score += base + bonus
+        if rnd(mut g) < 0.16 && f.kind != SKITTER { leave_loot(mut g, L_AMMO, f.x, f.z) }
         emit(mut g, E_KILL, f.x, foe_height(f) * 0.6, f.z, f.kind.to_f32(), how.to_f32(), (base + bonus).to_f32())
     }
 }
@@ -141,7 +147,7 @@ priv fn pellet(mut g: Game, spread: f32, damage: f32) {
 
 priv fn start_reload(mut g: Game) {
     let k = g.guns[g.gun.to_u64()]
-    if g.reload == 0.0 && k.mag < mag_size(g.gun) && k.reserve > 0 {
+    if g.gun < HAIL && g.reload == 0.0 && k.mag < mag_size(g.gun) && k.reserve > 0 {
         g.reload = 0.0001
         g.jammed = 0
         note(mut g, E_RELOAD)
@@ -159,19 +165,49 @@ priv fn finish_reload(mut g: Game) {
     g.jammed = 0
 }
 
+pub fn switch_gun(mut g: Game, gun: u32) {
+    if gun == g.gun { return }
+    g.gun = gun
+    g.swap_t = if gun >= HAIL { 0.55 } else { 0.35 }
+    g.reload = 0.0
+    g.jammed = 0
+    g.boost = 0.0
+    emit(mut g, E_SWAP, g.x, 1.0, g.z, gun.to_f32(), 0.0, 0.0)
+}
+
+/// Fire a rocket from the shoulder toward whatever the crosshair is on.
+priv fn launch(mut g: Game) {
+    for i in 0..SHELLS {
+        if g.shells[i].kind == 0 {
+            let (s, c) = std.f32.sin_cos(g.yaw)
+            let (sp, cp) = std.f32.sin_cos(g.pitch)
+            let dx: f32 = 0.0 - s * cp
+            let dz: f32 = 0.0 - c * cp
+            let (bx, bz) = body_at(g)
+            let skip: f32 = maxf(0.0, (bx - g.cam_x) * dx + (bz - g.cam_z) * dz + 0.3)
+            let far: f32 = maxf(4.0, ray_world(g, g.cam_x + dx * skip, g.cam_y + sp * skip, g.cam_z + dz * skip, dx, sp, dz, 40.0)) + skip
+            let mx: f32 = bx + c * 0.3 - s * 0.5
+            let mz: f32 = bz - s * 0.3 - c * 0.5
+            let my: f32 = maxf(1.42, g.height * 0.86)
+            let tx: f32 = g.cam_x + dx * far - mx
+            let ty: f32 = g.cam_y + sp * far - my
+            let tz: f32 = g.cam_z + dz * far - mz
+            let d: f32 = maxf(0.1, std.f32.sqrt(tx * tx + ty * ty + tz * tz))
+            let v: f32 = 27.0
+            g.shells[i] = Shell { kind: 3, x: mx, y: my, z: mz, vx: tx / d * v, vy: ty / d * v, vz: tz / d * v, fuse: 3.0 }
+            emit(mut g, E_SHOT, mx, my, mz, mx + tx / d * 2.0, my + ty / d * 2.0, mz + tz / d * 2.0)
+            return
+        }
+    }
+}
+
 priv fn guns(mut g: Game, dt: f32, held: u32, hit: u32) {
     g.cool = cool(g.cool, dt)
     g.swap_t = cool(g.swap_t, dt)
     g.boost = cool(g.boost, dt)
     g.bloom = cool(g.bloom, dt * 0.09)
-    let pick: u32 = if hit & B_W0 != 0 { 0 } else if hit & B_W1 != 0 { 1 } else if hit & B_W2 != 0 { 2 } else if hit & B_W3 != 0 { 3 } else { g.gun }
-    if pick != g.gun {
-        g.gun = pick
-        g.swap_t = 0.4
-        g.reload = 0.0
-        g.jammed = 0
-        g.boost = 0.0
-    }
+    let pick: u32 = if hit & B_W0 != 0 { 0 } else if hit & B_W1 != 0 { 1 } else if hit & B_W2 != 0 { 2 } else if hit & B_W3 != 0 { 3 } else if hit & B_W4 != 0 { 4 } else if hit & B_W5 != 0 { 5 } else { g.gun }
+    if has_gun(g, pick) { switch_gun(mut g, pick) }
     let i = g.gun.to_u64()
     if g.reload > 0.0 {
         g.reload += dt / (reload_time(g.gun) * (if g.jammed != 0 { 1.45 } else { 1.0 }))
@@ -197,7 +233,7 @@ priv fn guns(mut g: Game, dt: f32, held: u32, hit: u32) {
     if hit & B_RELOAD != 0 { start_reload(mut g) }
     let busy = g.mode == RUN || g.mode == ROLL || g.mode == VAULT || g.mode == SAW || g.melee_t > 0.0
     if busy || g.swap_t > 0.0 || g.cool > 0.0 || g.saw_t > 0.0 { return }
-    let wants = if g.gun < 2 { held & B_FIRE != 0 } else { hit & B_FIRE != 0 }
+    let wants = if g.gun != SNIPER && g.gun != SIDEARM { held & B_FIRE != 0 } else { hit & B_FIRE != 0 }
     if !wants { return }
     if g.guns[i].mag == 0 {
         if g.guns[i].reserve == 0 { note(mut g, E_EMPTY); g_cool_click(mut g) } else { start_reload(mut g) }
@@ -209,9 +245,17 @@ priv fn guns(mut g: Game, dt: f32, held: u32, hit: u32) {
     let spread: f32 = shot_spread(g.gun) * loose + g.bloom + (if g.gun == 2 && g.aiming == 0 { 0.06 } else { 0.0 })
     let damage: f32 = shot_damage(g.gun) * (if g.boost > 0.0 { 1.35 } else { 1.0 })
     let pellets: u64 = if g.gun == 1 { 9 } else { 1 }
-    for _ in 0..pellets { pellet(mut g, spread, damage) }
-    if g.gun == 0 { g.bloom = minf(0.03, g.bloom + 0.0045) }
-    if g.guns[i].mag == 0 { start_reload(mut g) }
+    if g.gun == ROCKETS { launch(mut g) } else { for _ in 0..pellets { pellet(mut g, spread, damage) } }
+    if g.gun == RIFLE || g.gun == HAIL { g.bloom = minf(0.03, g.bloom + 0.0045) }
+    if g.guns[i].mag == 0 {
+        if g.gun >= HAIL {
+            // Spent heavy weapons are dropped.
+            g.owned &= bit(g.gun) ^ 0xFFFFFFFF
+            switch_gun(mut g, RIFLE)
+        } else {
+            start_reload(mut g)
+        }
+    }
 }
 priv fn g_cool_click(mut g: Game) { g.cool = 0.3 }
 
@@ -300,9 +344,9 @@ priv fn saw(mut g: Game, dt: f32, held: u32) {
     if held & B_SAW != 0 {
         if g.saw_t == 0.0 { note(mut g, E_SAW) }
         g.saw_t += dt
-        g.gun = 0
+        switch_gun(mut g, RIFLE)
         g.reload = 0.0
-        if g.saw_t > 0.32 && near < FOES {
+        if g.saw_t > 0.24 && near < FOES {
             if g.foes[near].kind == WARLORD {
                 hurt_foe(mut g, near, 130.0 * dt, E_SAWKILL)
             } else {
@@ -352,9 +396,9 @@ priv fn camera(mut g: Game, dt: f32) {
     let up: f32 = if g.mode == RUN { 1.2 } else if g.aiming != 0 { 1.85 } else if low { 1.5 } else if g.mode == ROLL { 1.2 } else if g.mode == DEAD { 2.6 } else { 1.82 }
     let side: f32 = if g.mode == RUN { 0.45 } else if g.aiming != 0 { 0.82 } else { 0.78 }
     let back: f32 = if g.mode == RUN { 2.5 } else if g.aiming != 0 { 2.0 } else if g.mode == SAW { 2.2 } else if g.mode == DEAD { 4.5 } else { 2.9 }
-    g.cam_up = ease(g.cam_up, up, 9.0, dt)
-    g.cam_side = ease(g.cam_side, side, 9.0, dt)
-    g.cam_back = ease(g.cam_back, back, 9.0, dt)
+    g.cam_up = ease(g.cam_up, up, 13.0, dt)
+    g.cam_side = ease(g.cam_side, side, 13.0, dt)
+    g.cam_back = ease(g.cam_back, back, 13.0, dt)
     let (s, c) = std.f32.sin_cos(g.yaw)
     let (sp, cp) = std.f32.sin_cos(g.pitch)
     let (bx, bz) = body_at(g)
@@ -399,7 +443,7 @@ pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
     let uz: f32 = if moving { wz / maxf(0.001, len2(wx, wz)) } else { 0.0 - c }
     g.aiming = if held & B_AIM != 0 && g.mode != RUN && g.mode != ROLL && g.mode != VAULT && g.mode != SAW { 1 } else { 0 }
 
-    let (hint, _, _) = find_cover(g, ux, uz, 2.0)
+    let (hint, _, _) = find_cover(g, ux, uz, 2.3)
     g.near_cover = if g.mode == COVER { NOWHERE } else { hint }
 
     // The action button: slam into cover, vault, roll on a tap, sprint on a hold.
@@ -423,7 +467,7 @@ pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
             }
             g.press_t = 0.0
         } else if g.mode == STAND || g.mode == RUN {
-            let (k, nx, nz) = find_cover(g, ux, uz, if g.mode == RUN { 3.2 } else { 2.0 })
+            let (k, nx, nz) = find_cover(g, ux, uz, if g.mode == RUN { 4.0 } else { 2.3 })
             if k != NOWHERE {
                 enter_cover(mut g, k, nx, nz)
                 g.press_t = 0.0
@@ -444,7 +488,7 @@ pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
     if g.mode == STAND {
         g.body = g.yaw
         g.height = 1.8
-        walk(mut g, ux, uz, push * (if g.aiming != 0 { 1.9 } else if g.saw_t > 0.0 { 2.2 } else { 3.6 }), dt)
+        walk(mut g, ux, uz, push * (if g.aiming != 0 { 2.8 } else if g.saw_t > 0.0 { 3.6 } else if g.gun >= HAIL { 4.2 } else { 4.9 }), dt)
         if !moving { g.speed = 0.0 }
     } else if g.mode == RUN {
         // Head down, committed: mostly forward with a little steering.
@@ -453,21 +497,21 @@ pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
         let n: f32 = len2(rx, rz)
         g.body = std.f32.atan2(0.0 - rx, 0.0 - rz)
         g.height = 1.35
-        walk(mut g, rx / n, rz / n, 6.4, dt)
+        walk(mut g, rx / n, rz / n, if g.gun >= HAIL { 7.4 } else { 8.6 }, dt)
     } else if g.mode == ROLL {
         g.body = std.f32.atan2(0.0 - g.dx, 0.0 - g.dz)
         g.height = 0.9
-        walk(mut g, g.dx, g.dz, 7.2 * (1.15 - g.mode_t), dt)
-        if g.mode_t > 0.55 { g.mode = STAND }
+        walk(mut g, g.dx, g.dz, 9.8 * (1.15 - g.mode_t), dt)
+        if g.mode_t > 0.5 { g.mode = STAND }
     } else if g.mode == VAULT {
         g.body = std.f32.atan2(0.0 - g.dx, 0.0 - g.dz)
         g.height = 1.5
-        let share: f32 = minf(dt, maxf(0.0, 0.5 - (g.mode_t - dt))) / 0.5
+        let share: f32 = minf(dt, maxf(0.0, 0.42 - (g.mode_t - dt))) / 0.42
         g.x += g.dx * share
         g.z += g.dz * share
-        let rise: f32 = 1.0 - absf(g.mode_t / 0.25 - 1.0)
+        let rise: f32 = 1.0 - absf(g.mode_t / 0.21 - 1.0)
         g.y = maxf(0.0, rise) * 0.95
-        if g.mode_t >= 0.5 {
+        if g.mode_t >= 0.42 {
             g.y = 0.0
             g.mode = STAND
             let (nx, nz) = push_out(g, g.x, g.z, 0.45)
@@ -491,7 +535,7 @@ pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
         let slide: f32 = wx * tx + wz * tz
         let half: f32 = k.hx * absf(tx) + k.hz * absf(tz) - 0.12
         let at: f32 = (g.x - k.x) * tx + (g.z - k.z) * tz
-        let want: f32 = clampf(at + slide * (if g.aiming != 0 { 1.2 } else { 2.9 }) * dt, 0.0 - half, half)
+        let want: f32 = clampf(at + slide * (if g.aiming != 0 { 1.9 } else { 4.2 }) * dt, 0.0 - half, half)
         g.x += tx * (want - at)
         g.z += tz * (want - at)
         g.speed = absf(want - at) / maxf(dt, 0.0001)
@@ -502,7 +546,7 @@ pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
         g.body = if g.aiming != 0 || shooting { g.yaw } else { std.f32.atan2(g.nx, g.nz) }
         let away: f32 = wx * g.nx + wz * g.nz
         g.leave_t = if away > 0.6 { g.leave_t + dt } else { 0.0 }
-        if g.leave_t > 0.16 || !low && g.aiming != 0 && lean_to == 0.0 { leave_cover(mut g) }
+        if g.leave_t > 0.1 || !low && g.aiming != 0 && lean_to == 0.0 { leave_cover(mut g) }
     } else if g.mode == SAW {
         let i = g.saw_foe.to_u64() % FOES
         let f = g.foes[i]
@@ -522,17 +566,16 @@ pub fn step_player(mut g: Game, dt: f32, mx: f32, mz: f32, held: u32) {
             g.melee_t = 0.35
         }
     }
+    // One footstep per stride.
+    if g.speed > 1.0 && (g.mode == STAND || g.mode == RUN || g.mode == COVER) {
+        g.stride += g.speed * dt
+        if g.stride > (if g.mode == RUN { 2.1 } else { 1.5 }) {
+            g.stride = 0.0
+            emit(mut g, E_STEP, g.x, 0.0, g.z, if g.mode == RUN { 1.0 } else { 0.0 }, 0.0, 0.0)
+        }
+    }
     saw(mut g, dt, held)
     camera(mut g, dt)
     if hit & B_FRAG != 0 && g.mode != SAW && g.mode != ROLL && g.mode != VAULT { throw_frag(mut g) }
     guns(mut g, dt, held, hit)
-    for i in 0..2u64 {
-        let k = g.crates[i]
-        if k.live != 0 && len2(k.x - g.x, k.z - g.z) < 1.5 {
-            g.crates[i].live = 0
-            for w in 0..4u64 { g.guns[w].reserve = max_reserve(w.to_u32()) }
-            g.frags = 4
-            note(mut g, E_PICKUP)
-        }
-    }
 }

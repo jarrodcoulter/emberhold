@@ -7,6 +7,8 @@ pub const COVERS: u64 = 30
 pub const FOES: u64 = 14
 pub const SHELLS: u64 = 12
 pub const EVENTS: u64 = 64
+pub const GUNS: u64 = 6
+pub const LOOTS: u64 = 12
 pub const GRID_W: u64 = 52
 pub const GRID_H: u64 = 40
 pub const CELLS: u64 = 2080
@@ -33,6 +35,32 @@ pub const B_W0: u32 = 128
 pub const B_W1: u32 = 256
 pub const B_W2: u32 = 512
 pub const B_W3: u32 = 1024
+pub const B_W4: u32 = 2048
+pub const B_W5: u32 = 4096
+/// Skip the rest of a break.
+pub const B_READY: u32 = 8192
+
+/// Guns. The last two are heavy weapons: no reload, and thrown away when dry.
+pub const RIFLE: u32 = 0
+pub const SHOTGUN: u32 = 1
+pub const SNIPER: u32 = 2
+pub const SIDEARM: u32 = 3
+pub const HAIL: u32 = 4
+pub const ROCKETS: u32 = 5
+
+/// Loot lying around the arena.
+pub const L_AMMO: u32 = 1
+pub const L_FRAGS: u32 = 2
+pub const L_ARMOR: u32 = 3
+pub const L_SHOTGUN: u32 = 4
+pub const L_SNIPER: u32 = 5
+pub const L_HAIL: u32 = 6
+pub const L_ROCKETS: u32 = 7
+/// Loot with this much life never expires on its own.
+pub const STAYS: f32 = 9999.0
+/// Seconds between waves, and before the first.
+pub const BREAK: f32 = 28.0
+pub const FIRST_BREAK: f32 = 14.0
 
 /// Enemy kinds.
 pub const RIFLER: u32 = 1
@@ -77,6 +105,12 @@ pub const E_RISE: u32 = 25
 pub const E_LOADED: u32 = 26
 pub const E_BOUNCE: u32 = 27
 pub const E_VAULT: u32 = 28
+pub const E_COUNT: u32 = 29
+pub const E_DROP: u32 = 30
+pub const E_SNARL: u32 = 31
+pub const E_STEP: u32 = 32
+pub const E_ARMOR_BREAK: u32 = 33
+pub const E_SWAP: u32 = 34
 
 @repr(C)
 @derive(Copy)
@@ -104,7 +138,7 @@ pub struct Gun { pub mag: u32, pub reserve: u32 }
 
 @repr(C)
 @derive(Copy)
-pub struct Crate { pub live: u32, pub x: f32, pub z: f32 }
+pub struct Loot { pub kind: u32, pub x: f32, pub z: f32, pub age: f32, pub life: f32 }
 
 @repr(C)
 @derive(Copy)
@@ -118,9 +152,10 @@ pub struct Game {
     pub gun: u32, pub cool: f32, pub swap_t: f32, pub reload: f32, pub jammed: u32, pub boost: f32, pub frags: u32,
     pub hurt_x: f32, pub hurt_z: f32, pub hurt_t: f32, pub melee_t: f32,
     pub cam_x: f32, pub cam_y: f32, pub cam_z: f32, pub cam_up: f32, pub cam_side: f32, pub cam_back: f32,
+    pub armor: f32, pub owned: u32, pub stride: f32, pub drop_t: f32, pub near_loot: u32,
     pub flow_t: f32, pub near_cover: u32, pub near_foe: u32,
-    pub guns: [Gun; 4],
-    pub crates: [Crate; 2],
+    pub guns: [Gun; 6],
+    pub loot: [Loot; 12],
     pub blocks: [Block; 30],
     pub foes: [Foe; 14],
     pub shells: [Shell; 12],

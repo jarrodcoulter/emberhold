@@ -12,6 +12,7 @@ window.Ember = (() => {
     return o;
   };
   return {
+    has: k => k in G,
     async load() {
       const { instance } = await WebAssembly.instantiate(bytes, {}); // No imports: the game can touch nothing out here.
       ex = instance.exports; ex.__wasm_call_ctors?.();

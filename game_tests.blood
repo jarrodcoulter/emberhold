@@ -55,11 +55,16 @@ priv fn blank() -> Game {
         cam_up: 0.0,
         cam_side: 0.0,
         cam_back: 0.0,
+        armor: 0.0,
+        owned: 0,
+        stride: 0.0,
+        drop_t: 0.0,
+        near_loot: 0,
         flow_t: 0.0,
         near_cover: 0,
         near_foe: 0,
-        guns: [Gun { mag: 0, reserve: 0 }; 4],
-        crates: [Crate { live: 0, x: 0.0, z: 0.0 }; 2],
+        guns: [Gun { mag: 0, reserve: 0 }; 6],
+        loot: [Loot { kind: 0, x: 0.0, z: 0.0, age: 0.0, life: 0.0 }; 12],
         blocks: [Block { x: 0.0, z: 0.0, hx: 0.0, hz: 0.0, h: 0.0 }; 30],
         foes: [Foe { kind: 0, state: 0, hp: 0.0, x: 0.0, z: 0.0, yaw: 0.0, t: 0.0, fire_t: 0.0, crouch: 0.0, spot: 0, burst: 0, cycles: 0, stuck: 0.0, flash: 0.0, speed: 0.0, windup: 0.0 }; 14],
         shells: [Shell { kind: 0, x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, fuse: 0.0 }; 12],
@@ -76,6 +81,8 @@ priv fn calm_game() -> Game {
     let g = blank()
     start(mut g, 7, 1, 0)
     g.phase_t = 100000.0
+    for i in 0..LOOTS { g.loot[i].kind = 0 }
+    g.guns[0].reserve = 420
     g
 }
 priv fn hold(mut g: Game, steps: u64, mx: f32, mz: f32, held: u32) {
@@ -188,12 +195,12 @@ test "hostile input cannot break the state" (seed: u64, mut random: std.Tape) {
     let zero: f32 = g.y
     let nan: f32 = zero / zero
     for k in 0..700u64 {
-        let held: u32 = random.pick(2048).to_u32()
+        let held: u32 = random.pick(16384).to_u32()
         let mx: f32 = if k % 50 == 0 { nan } else { random.pick(3).to_f32() - 1.0 }
         let yaw: f32 = if k % 60 == 0 { nan } else { random.pick(628).to_f32() / 100.0 }
         advance(mut g, if k % 40 == 0 { nan } else { 0.03 }, mx, random.pick(3).to_f32() - 1.0, yaw, 0.0, held)
         assert g.hp >= 0.0 && g.hp <= 100.0 && absf(g.x) < HALF_X && absf(g.z) < HALF_Z
-        for w in 0..4u64 { assert g.guns[w].mag <= mag_size(w.to_u32()) }
+        for w in 0..GUNS { assert g.guns[w].mag <= mag_size(w.to_u32()) }
         if g.mode == DEAD { break }
     }
 }
@@ -260,4 +267,158 @@ test "waves finish, pay out and lead to a bigger one" {
         if g.wave == 6 { break }
     }
     assert g.wave == 6 && g.phase == 0 && bosses == 1 && g.kills == 14
+}
+
+/// Count loot of one kind lying around.
+priv fn lying(g: Game, kind: u32) -> u32 {
+    let n: u32 = 0
+    for i in 0..LOOTS { if g.loot[i].kind == kind { n += 1 } }
+    n
+}
+
+test "every loot spot is open floor with a path to it" {
+    let g = calm_game()
+    for i in 0..SPOTS {
+        let (x, z) = spot_xz(i)
+        let c = cell_of(x, z)
+        assert g.solid[c] == 0 && g.dist[c] < 200
+        let (px, pz) = push_out(g, x, z, 0.6)
+        assert px == x && pz == z
+    }
+}
+
+test "clearing a wave drops supplies and gives time to collect them" {
+    let g = calm_game()
+    g.wave = 2
+    g.phase = 1
+    g.to_spawn = 0
+    hold(mut g, 1, 0.0, 0.0, 0)
+    assert g.phase == 0 && g.wave == 3 && g.phase_t > 25.0
+    assert lying(g, L_AMMO) >= 2 && lying(g, L_ARMOR) >= 1 && lying(g, L_FRAGS) == 1
+    assert lying(g, L_SHOTGUN) == 1 && lying(g, L_SNIPER) == 1 && lying(g, L_ROCKETS) == 1
+}
+
+test "supplies also land during a wave, and expire" {
+    let g = calm_game()
+    g.phase = 1
+    g.to_spawn = 1
+    g.spawn_t = 100000.0
+    g.drop_t = 0.1
+    hold(mut g, 10, 0.0, 0.0, 0)
+    let n: u32 = 0
+    for i in 0..LOOTS { if g.loot[i].kind != 0 { n += 1; assert g.loot[i].life < 41.0 } }
+    assert n == 1
+}
+
+test "walking over a new gun picks it up and readies it" {
+    let g = calm_game()
+    assert !has_gun(g, SHOTGUN)
+    hold(mut g, 1, 0.0, 0.0, B_W1)
+    assert g.gun == RIFLE
+    g.loot[0] = Loot { kind: L_SHOTGUN, x: g.x, z: g.z, age: 1.0, life: STAYS }
+    hold(mut g, 1, 0.0, 0.0, 0)
+    assert has_gun(g, SHOTGUN) && g.gun == SHOTGUN && g.loot[0].kind == 0
+}
+
+test "full pockets leave ammo on the ground" {
+    let g = calm_game()
+    g.loot[0] = Loot { kind: L_AMMO, x: g.x, z: g.z, age: 1.0, life: STAYS }
+    hold(mut g, 3, 0.0, 0.0, 0)
+    assert g.loot[0].kind == L_AMMO && g.near_loot == L_AMMO
+    g.guns[0].reserve = 100
+    hold(mut g, 1, 0.0, 0.0, 0)
+    assert g.loot[0].kind == 0 && g.guns[0].reserve == 310
+}
+
+test "an empty heavy weapon is dropped for the rifle" {
+    let g = calm_game()
+    take_loot(mut g, L_HAIL)
+    assert g.gun == HAIL && g.guns[4].mag == 200
+    hold(mut g, 1100, 0.0, 0.0, B_FIRE)
+    assert !has_gun(g, HAIL) && g.gun == RIFLE
+}
+
+test "the rocket launcher clears a group" {
+    let g = calm_game()
+    g.x = 9.0; g.z = 2.0
+    dummy(mut g, BREAKER, 9.0, -4.0)
+    dummy(mut g, BREAKER, 9.8, -4.0)
+    for i in 0..FOES { if g.foes[i].kind != 0 { g.foes[i].x = 8.4 + (i % 3).to_f32() } }
+    take_loot(mut g, L_ROCKETS)
+    g.pitch = -0.12
+    hold(mut g, 45, 0.0, 0.0, 0)
+    hold(mut g, 1, 0.0, 0.0, B_FIRE)
+    hold(mut g, 40, 0.0, 0.0, 0)
+    assert g.kills == 2 && g.guns[5].mag == 4 && g.hp == 100.0
+}
+
+test "armor soaks most of a hit, then breaks" {
+    let g = calm_game()
+    g.wave = 7
+    g.armor = 50.0
+    hurt_player(mut g, 20.0, 0.0, 0.0)
+    assert g.armor > 30.0 && g.hp > 90.0
+    hurt_player(mut g, 60.0, 0.0, 0.0)
+    assert g.armor == 0.0
+}
+
+test "a wave is announced by five countdown ticks, then the start" {
+    let g = calm_game()
+    g.phase_t = 28.0
+    hold(mut g, 1, 0.0, 0.0, B_READY)
+    let ticks: u32 = 0
+    let started: u32 = 0
+    for i in 0..g.fx_count.to_u64() { if g.fx[i].kind == E_COUNT { ticks += 1 } }
+    for _ in 0..330 {
+        hold(mut g, 1, 0.0, 0.0, 0)
+        for i in 0..g.fx_count.to_u64() {
+            if g.fx[i].kind == E_COUNT { ticks += 1 }
+            if g.fx[i].kind == E_WAVE { started += 1 }
+        }
+    }
+    assert ticks == 5 && started == 1 && g.phase == 1
+}
+
+test "a lone rifleman always finds and attacks a hiding player" {
+    for seed in 1..13u32 {
+        let g = blank()
+        start(mut g, seed * 7919, 1, 0)
+        g.phase = 1
+        g.spawn_t = 100000.0
+        let (x, z) = spot_xz((seed % 16).to_u64())
+        g.x = x
+        g.z = z
+        let _ = spawn_foe(mut g, RIFLER)
+        assert siege(mut g, 2200, 0, E_FOE_SHOT) > 0
+    }
+}
+
+test "every enemy kind can reach the player from every burrow" {
+    for kind in 2..6u32 {
+        for hole in 0..6u64 {
+            let g = blank()
+            start(mut g, 77 + kind, 1, 0)
+            g.phase = 1
+            g.spawn_t = 100000.0
+            g.drop_t = 100000.0
+            let (px, pz) = spot_xz((hole * 5 + kind.to_u64()) % 16)
+            g.x = px
+            g.z = pz
+            let _ = spawn_foe(mut g, kind)
+            let who: u64 = 0
+            for i in 0..FOES { if g.foes[i].kind != 0 { who = i } }
+            let (hx, hz) = burrow(hole)
+            g.foes[who].x = hx
+            g.foes[who].z = hz
+            let near: f32 = 100.0
+            for _ in 0..1700 {
+                g.hp = 100.0
+                g.foes[who].fire_t = 2.0
+                advance(mut g, 0.03, 0.0, 0.0, 0.0, 0.0, 0)
+                near = minf(near, len2(g.foes[who].x - g.x, g.foes[who].z - g.z))
+                if near < 5.0 { break }
+            }
+            assert near < 5.0
+        }
+    }
 }

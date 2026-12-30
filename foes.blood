@@ -48,7 +48,14 @@ priv fn go(mut g: Game, i: u64, dx: f32, dz: f32, speed: f32, dt: f32) {
             if d < room && d > 0.001 { vx += ax / d * 2.2; vz += az / d * 2.2 }
         }
     }
-    let (nx, nz) = push_out(g, f.x + vx * dt, f.z + vz * dt, foe_radius(f.kind))
+    // Snagged on a corner: head for the middle of this cell, then carry on.
+    if f.stuck > 0.5 {
+        let c = cell_of(f.x, f.z)
+        vx += ((c % GRID_W).to_f32() + 0.5 - HALF_X - f.x) * 3.0
+        vz += ((c / GRID_W).to_f32() + 0.5 - HALF_Z - f.z) * 3.0
+    }
+    // Big bodies squeeze through the same gaps as small ones; the path grid is cut for that width.
+    let (nx, nz) = push_out(g, f.x + vx * dt, f.z + vz * dt, minf(foe_radius(f.kind), 0.46))
     let moved: f32 = len2(nx - f.x, nz - f.z) / maxf(dt, 0.0001)
     g.foes[i].speed = moved
     g.foes[i].stuck = if moved < speed * 0.25 { f.stuck + dt } else { 0.0 }
@@ -63,6 +70,15 @@ priv fn face(mut g: Game, i: u64, tx: f32, tz: f32, dt: f32) {
     while turn > 3.14159 { turn -= 6.28318 }
     while turn < -3.14159 { turn += 6.28318 }
     g.foes[i].yaw = f.yaw + clampf(turn, -9.0 * dt, 9.0 * dt)
+}
+
+/// Whether a body, not just a thin ray, fits along the straight line to a point.
+priv fn walkable(g: Game, f: Foe, tx: f32, tz: f32) -> bool {
+    let d: f32 = maxf(0.1, len2(tx - f.x, tz - f.z))
+    let r: f32 = foe_radius(f.kind)
+    let sx: f32 = (tz - f.z) / d * r
+    let sz: f32 = (f.x - tx) / d * r
+    clear(g, f.x + sx, 0.5, f.z + sz, tx + sx, 0.5, tz + sz) && clear(g, f.x - sx, 0.5, f.z - sz, tx - sx, 0.5, tz - sz)
 }
 
 priv fn sees(g: Game, i: u64) -> bool {
@@ -132,7 +148,10 @@ priv fn pick_spot(mut g: Game, i: u64) {
 priv fn rifler(mut g: Game, i: u64, dt: f32) {
     let f = g.foes[i]
     let far: f32 = len2(g.x - f.x, g.z - f.z)
-    if f.spot == NOWHERE && f.windup == 0.0 { pick_spot(mut g, i); g.foes[i].windup = 3.0 }
+    // The last few stop hiding and come looking, so a wave always ends.
+    let hunt = g.to_spawn == 0 && g.alive <= 2
+    if hunt { g.foes[i].spot = NOWHERE; g.foes[i].windup = 1.0 }
+    if f.spot == NOWHERE && f.windup == 0.0 && !hunt { pick_spot(mut g, i); g.foes[i].windup = 3.0; g.foes[i].t = 6.0 }
     let spot = g.foes[i].spot
     if spot != NOWHERE {
         let (sx, sz, nx, nz) = spot_at(g, spot)
@@ -146,9 +165,12 @@ priv fn rifler(mut g: Game, i: u64, dt: f32) {
         }
         if gap > 0.35 {
             g.foes[i].crouch = 0.0
-            let direct = clear(g, f.x, 0.5, f.z, sx, 0.5, sz)
+            // Give up on a spot that takes too long to reach.
+            g.foes[i].t = cool(f.t, dt)
+            if f.t == 0.0 { g.foes[i].spot = NOWHERE; g.foes[i].windup = 4.0; return }
+            let direct = gap < 1.2 || walkable(g, f, sx, sz)
             let (fx, fz) = if direct { ((sx - f.x) / gap, (sz - f.z) / gap) } else { flow(g, f.x, f.z) }
-            go(mut g, i, fx, fz, 3.7, dt)
+            go(mut g, i, fx, fz, 4.2, dt)
             face(mut g, i, f.x + fx, f.z + fz, dt)
             return
         }
@@ -175,7 +197,7 @@ priv fn rifler(mut g: Game, i: u64, dt: f32) {
     let eye = sees(g, i)
     if far > 12.0 || !eye {
         let (fx, fz) = flow(g, f.x, f.z)
-        go(mut g, i, fx, fz, 3.1, dt)
+        go(mut g, i, fx, fz, 3.6, dt)
         face(mut g, i, f.x + fx, f.z + fz, dt)
     } else {
         let side: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
@@ -194,11 +216,17 @@ priv fn rifler(mut g: Game, i: u64, dt: f32) {
 priv fn chase(mut g: Game, i: u64, speed: f32, dt: f32) -> f32 {
     let f = g.foes[i]
     let far: f32 = len2(g.x - f.x, g.z - f.z)
-    let direct = far < 9.0 && clear(g, f.x, 0.5, f.z, g.x, 0.5, g.z)
+    let direct = far < 9.0 && (far < 1.8 || walkable(g, f, g.x, g.z))
     let (fx, fz) = if direct { ((g.x - f.x) / maxf(far, 0.1), (g.z - f.z) / maxf(far, 0.1)) } else { flow(g, f.x, f.z) }
     go(mut g, i, fx, fz, speed, dt)
     face(mut g, i, f.x + fx, f.z + fz, dt)
     far
+}
+
+/// A warning the player can hear before an attack.
+priv fn snarl(mut g: Game, i: u64) {
+    let f = g.foes[i]
+    emit(mut g, E_SNARL, f.x, foe_height(f), f.z, f.kind.to_f32(), 0.0, 0.0)
 }
 
 priv fn skitter(mut g: Game, i: u64, dt: f32) {
@@ -215,9 +243,9 @@ priv fn skitter(mut g: Game, i: u64, dt: f32) {
         }
     } else if far < 1.5 {
         g.foes[i].speed = 0.0
-        if f.fire_t == 0.0 { g.foes[i].windup = 0.32 }
+        if f.fire_t == 0.0 { g.foes[i].windup = 0.32; snarl(mut g, i) }
     } else {
-        let _ = chase(mut g, i, 5.4, dt)
+        let _ = chase(mut g, i, 6.3, dt)
     }
 }
 
@@ -235,8 +263,9 @@ priv fn breaker(mut g: Game, i: u64, dt: f32) {
         }
     } else if far < 6.0 && f.fire_t == 0.0 && sees(g, i) {
         g.foes[i].windup = 0.42
+        snarl(mut g, i)
     } else if far > 2.2 {
-        let _ = chase(mut g, i, 3.5, dt)
+        let _ = chase(mut g, i, 4.1, dt)
     } else {
         g.foes[i].speed = 0.0
         face(mut g, i, g.x, g.z, dt)
@@ -271,11 +300,12 @@ priv fn bruiser(mut g: Game, i: u64, dt: f32) {
         if g.foes[i].windup == 0.0 { rocket(mut g, i, 15.0); g.foes[i].fire_t = 3.2 }
     } else if far > 4.0 && f.fire_t == 0.0 && (sees(g, i) || far < 16.0 && g.mode == COVER) {
         g.foes[i].windup = 1.0
+        snarl(mut g, i)
     } else if far < 2.6 && f.fire_t < 1.8 {
         g.foes[i].fire_t = 3.0
         hurt_player(mut g, 38.0, f.x, f.z)
     } else {
-        let _ = chase(mut g, i, 1.75, dt)
+        let _ = chase(mut g, i, 2.1, dt)
     }
 }
 
@@ -301,8 +331,9 @@ priv fn warlord(mut g: Game, i: u64, dt: f32) {
         g.foes[i].cycles = f.cycles + 1
     } else if f.fire_t == 0.0 && sees(g, i) {
         g.foes[i].windup = 2.8
+        snarl(mut g, i)
     } else {
-        let _ = chase(mut g, i, 2.3, dt)
+        let _ = chase(mut g, i, 2.8, dt)
     }
 }
 
@@ -375,14 +406,21 @@ pub fn step_shells(mut g: Game, dt: f32) {
                     blast(mut g, g.shells[i].x, g.shells[i].y, g.shells[i].z, 5.5, 260.0, true)
                 }
             } else {
+                let mine = s.kind == 3
                 let (bx, bz) = body_at(g)
-                let close = len2(bx - s.x, bz - s.z) < 0.7 && s.y < g.height + 0.2
+                let close = if mine { false } else { len2(bx - s.x, bz - s.z) < 0.7 && s.y < g.height + 0.2 }
+                if mine {
+                    for j in 0..FOES {
+                        let f = g.foes[j]
+                        if f.kind != 0 && f.state != F_DEAD && len2(f.x - s.x, f.z - s.z) < foe_radius(f.kind) + 0.4 && s.y < foe_height(f) + 0.2 { close = true }
+                    }
+                }
                 g.shells[i].x = s.x + s.vx * dt
                 g.shells[i].y = s.y + s.vy * dt
                 g.shells[i].z = s.z + s.vz * dt
                 if hit || close || g.shells[i].fuse <= 0.0 {
                     g.shells[i].kind = 0
-                    blast(mut g, s.x, maxf(s.y, 0.2), s.z, 3.6, 62.0, false)
+                    if mine { blast(mut g, s.x, maxf(s.y, 0.2), s.z, 5.0, 420.0, true) } else { blast(mut g, s.x, maxf(s.y, 0.2), s.z, 3.6, 62.0, false) }
                 }
             }
         }
