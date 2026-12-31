@@ -78,3 +78,7 @@ node bot.mjs 1       # a simple bot plays 12 games from wave 1
 ## Credits
 
 Sounds are built from CC0 and MIT-licensed recordings, and the stone and sky textures from CC0 scans. Every source is listed in [web/CREDITS-sound.md](web/CREDITS-sound.md) and [web/CREDITS-graphics.md](web/CREDITS-graphics.md). Models, animation and music arrangement were made for this game.
+
+## License
+
+The code is under the [MIT License](LICENSE). Third-party sounds, textures and three.js keep their own licenses, listed in the credits files and in `web/three.min.js`.
